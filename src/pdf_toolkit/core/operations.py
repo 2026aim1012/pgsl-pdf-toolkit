@@ -33,6 +33,7 @@ from pdf_toolkit.core.page_ops import (
     reorder_pages,
     split_pdf,
 )
+from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK, render_to_pil
 
 if TYPE_CHECKING:
     from pdf_toolkit.core.registry import OperationsRegistry
@@ -535,19 +536,25 @@ def export_text(
     _report(reporter, 0, 100, "Extracting text...")
     _check_cancelled(reporter)
 
-    doc = pdfium.PdfDocument(str(src))
+    # One page at a time under the PDFium lock (see core/pdfium_lock.py)
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(src))
+        total = len(doc)
     texts: list[str] = []
-    total = len(doc)
-    for i, page in enumerate(doc):
-        _check_cancelled(reporter)
-        textpage = page.get_textpage()
-        page_text = textpage.get_text_range()
-        textpage.close()
-        page.close()
-        texts.append(f"--- Page {i + 1} ---\n{page_text}")
-        _report(reporter, i + 1, total, f"Extracted page {i + 1}/{total}")
-
-    doc.close()
+    try:
+        for i in range(total):
+            _check_cancelled(reporter)
+            with PDFIUM_LOCK:
+                page = doc[i]
+                textpage = page.get_textpage()
+                page_text = textpage.get_text_range()
+                textpage.close()
+                page.close()
+            texts.append(f"--- Page {i + 1} ---\n{page_text}")
+            _report(reporter, i + 1, total, f"Extracted page {i + 1}/{total}")
+    finally:
+        with PDFIUM_LOCK:
+            doc.close()
     return "\n\n".join(texts)
 
 
@@ -567,22 +574,31 @@ def ocr_document(
         engine = RapidOCR()
         import pypdfium2 as pdfium
 
-        doc = pdfium.PdfDocument(str(src))
+        # PDFium only under its lock, one page at a time; the OCR itself
+        # runs without it (see core/pdfium_lock.py)
+        with PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(src))
+            total = len(doc)
         results: list[str] = []
-        total = len(doc)
-        _report(reporter, 0, total, "Initializing OCR engine...")
-        _check_cancelled(reporter)
-
-        for i, page in enumerate(doc):
+        try:
+            _report(reporter, 0, total, "Initializing OCR engine...")
             _check_cancelled(reporter)
-            pil_image = page.render(scale=2.0).to_pil()
-            page.close()
-            ocr_res, _ = engine(pil_image)
-            lines = [line[1] for line in ocr_res] if ocr_res else []
-            results.append(f"--- Page {i + 1} ---\n" + "\n".join(lines))
-            _report(reporter, i + 1, total, f"OCR on page {i + 1}/{total}")
 
-        doc.close()
+            for i in range(total):
+                _check_cancelled(reporter)
+                with PDFIUM_LOCK:
+                    page = doc[i]
+                    try:
+                        pil_image = render_to_pil(page, 2.0)
+                    finally:
+                        page.close()
+                ocr_res, _ = engine(pil_image)
+                lines = [line[1] for line in ocr_res] if ocr_res else []
+                results.append(f"--- Page {i + 1} ---\n" + "\n".join(lines))
+                _report(reporter, i + 1, total, f"OCR on page {i + 1}/{total}")
+        finally:
+            with PDFIUM_LOCK:
+                doc.close()
         return "\n\n".join(results)
     except Exception:  # noqa: BLE001
         return export_text(reporter, src_path=src, **kwargs)

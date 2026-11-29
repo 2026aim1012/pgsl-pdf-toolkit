@@ -8,6 +8,8 @@ import img2pdf
 import pypdfium2 as pdfium
 from PIL import Image
 
+from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK, render_to_pil
+
 
 def _progress(reporter, done, total, msg=""):
     reporter(done, total, msg)
@@ -78,22 +80,31 @@ MAX_IMAGE_SIDE_PX = 9_000
 def pdf_to_images(reporter, pdf, out_dir, dpi=150) -> list[Path]:
     pdf, out_dir = Path(pdf), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    doc = pdfium.PdfDocument(str(pdf))
-    try:
+    # PDFium is used one page at a time under the lock, so the preview can
+    # still draw pages in between (see core/pdfium_lock.py).
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(pdf))
         total = len(doc)
+    try:
         results = []
         for i in range(total):
             _progress(reporter, i, total, f"Saving page {i + 1}/{total}")
-            page = doc[i]
-            # Poster-size pages at high DPI would need gigabytes of memory
-            # (a 3000 pt page at 600 DPI is 25000 x 25000 pixels), so the
-            # longest side is capped. Normal pages are never affected.
-            longest_pt = max(page.get_size())
-            scale = min(dpi / 72, MAX_IMAGE_SIDE_PX / max(longest_pt, 1.0))
-            img = page.render(scale=scale).to_pil()
+            with PDFIUM_LOCK:
+                page = doc[i]
+                try:
+                    # Poster-size pages at high DPI would need gigabytes of
+                    # memory (a 3000 pt page at 600 DPI is 25000 x 25000
+                    # pixels), so the longest side is capped. Normal pages are
+                    # never affected.
+                    longest_pt = max(page.get_size())
+                    scale = min(dpi / 72, MAX_IMAGE_SIDE_PX / max(longest_pt, 1.0))
+                    img = render_to_pil(page, scale)
+                finally:
+                    page.close()
             out = out_dir / f"{pdf.stem}_page{i + 1:03d}.png"
             img.save(out)
             results.append(out)
         return results
     finally:
-        doc.close()
+        with PDFIUM_LOCK:
+            doc.close()

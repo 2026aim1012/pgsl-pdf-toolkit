@@ -71,6 +71,8 @@ from typing import Any
 import pypdfium2 as pdfium
 from PySide6.QtCore import QObject, QThread, Signal
 
+from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK
+
 # Keep last 10 versions in temp folder so user can undo changes
 MAX_UNDO = 10
 
@@ -92,10 +94,12 @@ def format_size(size_bytes: int) -> str:
 
 def count_pages(path: Path) -> int:
     """Get total page count using pypdfium2."""
-    doc = pdfium.PdfDocument(str(path))
-    count = len(doc)
-    doc.close()
-    return count
+    with PDFIUM_LOCK:  # PDFium is not thread-safe, see core/pdfium_lock.py
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            return len(doc)
+        finally:
+            doc.close()
 
 
 # ── Background Worker & Progress Reporter ─────────────────────────────

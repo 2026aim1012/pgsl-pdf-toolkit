@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_toolkit.core.page_ops import move_pages_order, reorder_pages
+from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK, render_to_pil
 
 THUMB_SIZE = QSize(60, 80)  # box each thumbnail picture fits into
 DRAWN = Qt.ItemDataRole.UserRole  # marks thumbnails already rendered
@@ -38,14 +39,28 @@ else:
 
 def render_page(pdf, index: int, box_w: int, box_h: int, dpr: float = 1.0) -> QPixmap:
     """Render page `index` of `pdf` so it fits inside box_w x box_h pixels."""
-    page = pdf[index]
-    try:
-        width_pt, height_pt = page.get_size()  # PDF units (1/72 inch)
-        scale = min(box_w / width_pt, box_h / height_pt)
-        # dpr is 2 on high-DPI screens: draw extra pixels so the page stays sharp
-        image = page.render(scale=scale * dpr).to_pil().convert("RGB")
-    finally:
-        page.close()
+    # PDFium must never run in two threads at once (a background task may be
+    # using it right now), see core/pdfium_lock.py
+    with PDFIUM_LOCK:
+        page = pdf[index]
+        try:
+            width_pt, height_pt = page.get_size()  # PDF units (1/72 inch)
+            if width_pt <= 0 or height_pt <= 0:
+                # A broken page box (seen in real files): show a blank page
+                # instead of failing, which left the previous page on screen
+                # and stopped every later thumbnail from being drawn.
+                image = None
+            else:
+                scale = min(box_w / width_pt, box_h / height_pt)
+                # dpr is 2 on high-DPI screens: extra pixels keep the page sharp
+                image = render_to_pil(page, scale * dpr).convert("RGB")
+        finally:
+            page.close()
+    if image is None:
+        blank = QPixmap(max(1, int(box_w * dpr)), max(1, int(box_h * dpr)))
+        blank.fill(QColor("white"))
+        blank.setDevicePixelRatio(dpr)
+        return blank
 
     # Pillow image -> Qt image -> Qt pixmap (what a QLabel can display)
     qimage = QImage(
@@ -279,6 +294,7 @@ class PreviewPanel(QWidget):
         super().__init__(parent)
         self.session = session
         self.pdf = None  # the open pdfium.PdfDocument (None = nothing open)
+        self._count = 0  # its number of pages (asked once, under the lock)
         self.index = 0  # page currently shown (0-based)
         # After a drag-reorder: (page count, page to show, pages to select)
         # once the reordered file arrives. None = nothing waiting.
@@ -421,21 +437,25 @@ class PreviewPanel(QWidget):
 
     def load_document(self, path):
         """A new working file (or None). Happens after open, every edit and undo."""
-        if self.pdf is not None:
-            self.pdf.close()
-            self.pdf = None
+        with PDFIUM_LOCK:  # see core/pdfium_lock.py
+            if self.pdf is not None:
+                self.pdf.close()
+                self.pdf = None
+            self._count = 0
 
-        if path is not None:
-            try:
-                # Read the file into memory, so the file on disk isn't kept open.
-                # The Session deletes old temp files, and Windows can't delete
-                # a file that is still open.
-                self.pdf = pdfium.PdfDocument(Path(path).read_bytes())
-            except Exception as e:  # noqa: BLE001 - any unreadable file shows a message
-                self._show_empty(f"Could not display this file:\n{e}")
-                return
+            if path is not None:
+                try:
+                    # Read the file into memory, so the file on disk isn't kept
+                    # open. The Session deletes old temp files, and Windows
+                    # can't delete a file that is still open.
+                    self.pdf = pdfium.PdfDocument(Path(path).read_bytes())
+                    self._count = len(self.pdf)
+                except Exception as e:  # noqa: BLE001 - any unreadable file shows a message
+                    self.pdf = None
+                    self._show_empty(f"Could not display this file:\n{e}")
+                    return
 
-        count = len(self.pdf) if self.pdf else 0
+        count = self._count
         self._set_page_count(count)
         self._fill_thumbs(count)
 
@@ -470,7 +490,7 @@ class PreviewPanel(QWidget):
         """Show page `index` (0-based) and keep the controls in sync."""
         if self.pdf is None:
             return
-        count = len(self.pdf)
+        count = self._count
         self.index = max(0, min(index, count - 1))
 
         # Update the number box without it calling set_page again
@@ -523,7 +543,7 @@ class PreviewPanel(QWidget):
         """Thumbnails `pages` were dropped in front of `position`."""
         if self.pdf is None or self.session.busy:
             return
-        count = len(self.pdf)
+        count = self._count
         order = move_pages_order(count, pages, position)
         if order == list(range(count)):
             return  # dropped where they already were
