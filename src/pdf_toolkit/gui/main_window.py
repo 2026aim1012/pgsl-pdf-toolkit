@@ -25,6 +25,7 @@ from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QFontDatabase,
+    QGuiApplication,
     QIcon,
     QKeySequence,
     QShortcut,
@@ -716,6 +717,23 @@ class MainWindow(QMainWindow):
                 self.move(int(pos[0]), int(pos[1]))
             except (ValueError, TypeError):
                 pass
+        self._keep_on_screen()
+
+    def _keep_on_screen(self) -> None:
+        """Bring the window back if it would open (mostly) off-screen: the
+        saved position can be on a monitor that is no longer connected,
+        and then the window could not be seen or moved back."""
+        frame = self.frameGeometry()
+        for screen in QGuiApplication.screens():
+            seen = screen.availableGeometry().intersected(frame)
+            if seen.width() >= 120 and seen.height() >= 60:
+                return  # enough of it (with the title bar) is visible
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        self.resize(min(self.width(), area.width()), min(self.height(), area.height()))
+        self.move(area.center() - self.rect().center())
 
     def _restore_splitter_sizes(self) -> None:
         """Restore splitter sizes from QSettings, falling back to default [250, 690, 340]."""

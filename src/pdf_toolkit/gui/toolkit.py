@@ -38,8 +38,10 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QAbstractSlider,
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
     QComboBox,
@@ -147,6 +149,53 @@ def friendly_error(raw: str) -> tuple[str, str]:
     )
 
 
+class _KeepNavigationKeys(QObject):
+    """Arrow, Page Up/Down, Home and End belong to a focused slider or number
+    box. Without this the window's page-turning shortcuts took them: the
+    quality slider could not be moved with Right or Page Up, and Page Up /
+    Page Down in a number box (DPI, opacity...) turned the PDF page."""
+
+    KEYS = frozenset(
+        {
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+            Qt.Key.Key_PageUp,
+            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Home,
+            Qt.Key.Key_End,
+        }
+    )
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.ShortcutOverride
+            and event.key() in self.KEYS
+            and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ):
+            event.accept()  # "this control wants the key": no shortcut fires
+            return True
+        return False
+
+
+class _DpiSpinBox(QSpinBox):
+    """Up / Down jump between the usual resolutions (any value can still be
+    typed). Steps of 24 from 150 gave odd values: 174, 198, 222..."""
+
+    STEPS = (72, 96, 150, 200, 300, 400, 600)
+
+    def stepBy(self, steps: int) -> None:
+        value = self.value()
+        if steps > 0:
+            bigger = [v for v in self.STEPS if v > value]
+            target = bigger[min(steps, len(bigger)) - 1] if bigger else self.maximum()
+        else:
+            smaller = [v for v in self.STEPS if v < value]
+            target = smaller[max(steps, -len(smaller))] if smaller else self.minimum()
+        self.setValue(target)
+
+
 def _is_page_heading(line: str) -> bool:
     """True for the "--- Page 3 ---" lines Export Text and OCR put in."""
     return line.startswith("--- Page ") and line.endswith(" ---")
@@ -236,6 +285,14 @@ class Toolkit(QWidget):
         self._setup_accessibility()
         self._connect_session()
         self._refresh_ui()
+
+        # Sliders and number boxes keep their arrow / Page keys
+        self._navigation_keys = _KeepNavigationKeys(self)
+        for control in [
+            *self.findChildren(QAbstractSlider),
+            *self.findChildren(QAbstractSpinBox),
+        ]:
+            control.installEventFilter(self._navigation_keys)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -558,9 +615,8 @@ class Toolkit(QWidget):
 
         dpi_row = QHBoxLayout()
         dpi_row.addWidget(QLabel("Image DPI:"))
-        self.convert_dpi = QSpinBox()
+        self.convert_dpi = _DpiSpinBox()
         self.convert_dpi.setRange(72, 600)
-        self.convert_dpi.setSingleStep(24)
         self.convert_dpi.setValue(150)
         dpi_row.addWidget(self.convert_dpi)
 

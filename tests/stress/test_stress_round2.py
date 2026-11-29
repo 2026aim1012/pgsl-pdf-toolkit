@@ -512,3 +512,145 @@ def test_ocr_still_reads_a_scanned_page(tmp_path):
         pdf.save(one_page)
     text = ops.ocr_document(None, src_path=one_page)
     assert text.startswith("--- Page 1 ---\n") and len(text) > 40
+
+
+# ── R2-15..17  Explorer: empty folder label, slow ticking, image types ───
+
+
+def test_explorer_shows_the_folder_it_opened(qapp, tmp_path):
+    from pdf_toolkit.gui.explorer import ExplorerPanel
+
+    session = Session()
+    panel = ExplorerPanel(session)
+    panel.resize(400, 600)
+    session.set_folder(tmp_path)
+    assert panel.path_label.toolTip() == str(tmp_path)
+    assert panel.path_label.text()  # it used to stay empty
+    session.cleanup()
+
+
+def test_explorer_ticks_many_files_at_once_quickly(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+
+    from pdf_toolkit.gui.explorer import ExplorerPanel
+
+    for i in range(2000):
+        (tmp_path / f"scan_{i:04d}.pdf").touch()
+    session = Session()
+    panel = ExplorerPanel(session)
+    session.set_folder(tmp_path)
+    panel.list.selectAll()
+    started = time.perf_counter()
+    panel.tick_selected(Qt.CheckState.Checked)
+    assert time.perf_counter() - started < 2
+    assert len(session.picked_files) == 2000
+    # one tick more or less is handled on its own
+    panel.list.item(1).setCheckState(Qt.CheckState.Unchecked)
+    assert len(session.picked_files) == 1999
+    session.cleanup()
+
+
+def test_explorer_lists_every_image_type_images_to_pdf_takes(qapp, tmp_path):
+    from pdf_toolkit.gui.explorer import ExplorerPanel
+
+    names = ["a.png", "b.jpg", "c.jpeg", "d.bmp", "e.tif", "f.tiff", "g.webp"]
+    for name in names:
+        (tmp_path / name).touch()
+    session = Session()
+    panel = ExplorerPanel(session)
+    session.set_folder(tmp_path)
+    listed = {panel.list.item(i).text() for i in range(panel.list.count())}
+    assert set(names) <= listed
+    session.cleanup()
+
+
+# ── R2-18  a long name or message made the window wider than the screen ──
+
+
+def test_long_status_text_does_not_widen_the_window(qapp, tmp_path):
+    from pdf_toolkit.gui.main_window import MainWindow
+
+    window = MainWindow(session=Session())
+    window.show()
+    before = window.minimumSizeHint().width()
+    long_name = "Quotation_Comparative_Statement_Store_and_Purchase_" * 4 + ".pdf"
+    window.session.open(F.plain(tmp_path, 1, long_name[:200] + ".pdf"))
+    window.session.statusMessage.emit(
+        f"Inserted 12 pages from {long_name} after page 4."
+    )
+    qapp.processEvents()
+    bar = window.status_bar_widget
+    assert window.minimumSizeHint().width() <= before + 50
+    assert bar.status_message_label.text().startswith("Inserted 12 pages")
+    assert long_name in bar.status_message_label.toolTip()  # the full text
+    window.session.cleanup()
+
+
+# ── R2-19  arrow and Page keys turned the page instead of moving a control ─
+
+
+def test_sliders_and_number_boxes_keep_their_keys(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from pdf_toolkit.gui.main_window import MainWindow
+
+    window = MainWindow(session=Session())
+    window.show()
+    session, toolkit = window.session, window.toolkit_panel
+    session.open(F.plain(tmp_path, 30))
+    session.set_page(10)
+
+    toolkit._show_category(1)  # Compress
+    slider = toolkit.compress_quality
+    slider.setFocus()
+    QTest.keyClick(slider, Qt.Key.Key_Right)
+    QTest.keyClick(slider, Qt.Key.Key_PageUp)
+    assert slider.value() > 70
+
+    toolkit._show_category(3)  # Stamp
+    opacity = toolkit.watermark_opacity
+    opacity.setFocus()
+    QTest.keyClick(opacity, Qt.Key.Key_PageUp)
+    assert opacity.value() == 40
+
+    assert session.page == 10  # no key turned the page
+    window.session.cleanup()
+
+
+def test_dpi_box_steps_through_the_usual_resolutions(qapp):
+    from pdf_toolkit.gui.toolkit import Toolkit
+
+    session = Session()
+    toolkit = Toolkit(session, operations={})
+    box = toolkit.convert_dpi
+    box.stepBy(1)
+    assert box.value() == 200
+    box.stepBy(1)
+    assert box.value() == 300
+    box.setValue(150)
+    box.stepBy(-1)
+    assert box.value() == 96
+    box.setValue(123)  # any value can still be typed
+    assert box.value() == 123
+    session.cleanup()
+
+
+# ── R2-20  a window saved on a missing monitor opened off-screen ─────────
+
+
+def test_window_saved_off_screen_comes_back(qapp):
+    from PySide6.QtCore import QPoint
+
+    from pdf_toolkit.gui.main_window import MainWindow
+
+    settings = app_settings()
+    settings.remove("geometry")
+    settings.setValue("window_pos", QPoint(9000, 9000))
+    try:
+        window = MainWindow(session=Session())
+        area = qapp.primaryScreen().availableGeometry()
+        assert area.intersects(window.frameGeometry())
+        window.session.cleanup()
+    finally:
+        settings.remove("window_pos")

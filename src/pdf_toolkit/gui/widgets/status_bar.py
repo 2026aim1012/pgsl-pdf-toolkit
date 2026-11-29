@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -23,6 +23,61 @@ from PySide6.QtWidgets import (
 
 if TYPE_CHECKING:
     from pdf_toolkit.gui.session import Session
+
+
+class ElidingLabel(QLabel):
+    """A one-line label that shortens its text with "\u2026" when there is not
+    enough room, with the full text in its tooltip.
+
+    A plain QLabel is as wide as its whole text, so a long file name or
+    message ("Inserted 12 pages from <long name>...") made the window's
+    minimum width grow past the screen (796 -> 2701 pixels), squeezing the
+    panels and pushing the Cancel button out of sight. text() still returns
+    the full text.
+    """
+
+    _tip = ""  # tooltip while the whole text fits (see setStaticToolTip)
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setText(text)
+
+    def text(self) -> str:  # the whole text, not the shortened one shown
+        return self._full
+
+    def setText(self, text: str) -> None:
+        self._full = str(text or "")
+        self._refresh()
+
+    def sizeHint(self) -> QSize:
+        # Ask for room for the whole text (plus the label's own padding)...
+        hint = super().sizeHint()
+        shown = self.fontMetrics().horizontalAdvance(super().text())
+        full = self.fontMetrics().horizontalAdvance(self._full)
+        return QSize(hint.width() - shown + full, hint.height())
+
+    def minimumSizeHint(self) -> QSize:
+        # ...but agree to be made narrow
+        return QSize(40, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        room = max(10, self.contentsRect().width() - 12)  # 12: the label's padding
+        shown = self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideRight, room
+        )
+        if shown != super().text():
+            super().setText(shown)
+        self.setToolTip(self._full if shown != self._full else self._tip)
+
+    def setStaticToolTip(self, tip: str) -> None:
+        """The tooltip shown while the whole text fits."""
+        self._tip = tip
+        self._refresh()
 
 
 class StatusBarWidget(QFrame):
@@ -51,9 +106,9 @@ class StatusBarWidget(QFrame):
         layout.setSpacing(10)
 
         # ── Left: Document info ──────────────────────────────────────────
-        self.file_info_label = QLabel("No document open")
+        self.file_info_label = ElidingLabel("No document open")
         self.file_info_label.setObjectName("fileInfoLabel")
-        self.file_info_label.setToolTip("Active document name and file size")
+        self.file_info_label.setStaticToolTip("Active document name and file size")
         self.file_info_label.setAccessibleName("Active document information")
         layout.addWidget(self.file_info_label)
 
@@ -65,7 +120,7 @@ class StatusBarWidget(QFrame):
         layout.addWidget(divider)
 
         # ── Left-Center: Status / message label ──────────────────────────
-        self.status_message_label = QLabel("Ready")
+        self.status_message_label = ElidingLabel("Ready")
         self.status_message_label.setObjectName("statusMessageLabel")
         self.status_message_label.setAccessibleName("Application status message")
         self.status_message_label.setSizePolicy(
