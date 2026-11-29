@@ -24,7 +24,7 @@ if _gui_dir not in sys.path:
 
 from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.main_window import MainWindow, ensure_application_fonts
-from pdf_toolkit.gui.session import Session
+from pdf_toolkit.gui.session import Session, remove_stale_temp_folders
 
 
 def load_stylesheet(dark_mode: bool = False) -> str:
@@ -73,6 +73,10 @@ def main() -> None:
     stylesheet = load_stylesheet(dark_mode=dark_mode)
     if stylesheet:
         app.setStyleSheet(stylesheet)
+
+    # Copies of documents left in the temp folder by a copy of the app
+    # that crashed (or was killed) are deleted; ones in use are kept
+    remove_stale_temp_folders()
 
     # Initialize shared Session hub and MainWindow
     session = Session()

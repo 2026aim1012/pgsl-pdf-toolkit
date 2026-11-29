@@ -70,12 +70,65 @@ from pathlib import Path
 from typing import Any
 
 import pypdfium2 as pdfium
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QLockFile, QObject, QThread, Signal
 
 from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK
 
 # Keep last 10 versions in temp folder so user can undo changes
 MAX_UNDO = 10
+
+# Leave at least this much free on the disk that holds the working copies.
+# Undo keeps up to MAX_UNDO full copies of the PDF (a 500 MB scan: about
+# 6 GB), and on many Linux systems the temp folder is in memory (tmpfs).
+FREE_SPACE_RESERVE = 200 * 1024 * 1024
+
+# Each Session works in a folder "pgsl_..." in the system's temp folder and
+# holds a lock file in it while the app runs (see remove_stale_temp_folders)
+TEMP_PREFIX = "pgsl_"
+LOCK_NAME = "session.lock"
+
+
+def free_space(path: Path) -> int:
+    """Free bytes on the disk that holds `path` (unlimited if unknown)."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return 2**62
+
+
+def remove_stale_temp_folders(temp_root: Path | str | None = None) -> list[Path]:
+    """Delete the working folders that crashed copies of the app left behind.
+
+    They hold full copies of the documents that were open, so they are
+    private and can be large, and nothing else deletes them on Windows.
+    A folder is deleted only when its lock file is stale: the program that
+    made it is no longer running. Folders of a copy of the app that is still
+    open, folders without a lock file (older versions) and links are left
+    alone. Returns the folders deleted.
+    """
+    root = Path(temp_root) if temp_root else Path(tempfile.gettempdir())
+    removed: list[Path] = []
+    try:
+        folders = [
+            p
+            for p in root.iterdir()
+            if p.name.startswith(TEMP_PREFIX) and p.is_dir() and not p.is_symlink()
+        ]
+    except OSError:
+        return removed
+    for folder in folders:
+        lock_path = folder / LOCK_NAME
+        if not lock_path.is_file():
+            continue
+        lock = QLockFile(str(lock_path))
+        lock.setStaleLockTime(0)  # stale only when its program is gone, never by age
+        if not lock.tryLock(0):
+            continue  # a running copy of the app uses it
+        lock.unlock()
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            removed.append(folder)
+    return removed
 
 
 class Cancelled(Exception):
@@ -208,9 +261,14 @@ class Session(QObject):
         super().__init__(parent)
 
         # Working directory for temp files
-        self.temp_dir = tempfile.TemporaryDirectory(prefix="pgsl_")
+        self.temp_dir = tempfile.TemporaryDirectory(prefix=TEMP_PREFIX)
         self.temp_path = Path(self.temp_dir.name)
         self._temp_counter = 0
+        # "In use" mark. If the app crashes, the lock goes stale and the
+        # next start deletes this folder (remove_stale_temp_folders).
+        self._temp_lock = QLockFile(str(self.temp_path / LOCK_NAME))
+        self._temp_lock.setStaleLockTime(0)
+        self._temp_lock.tryLock(0)
 
         # Document state
         self.source: Path | None = None  # Original file on disk
@@ -447,6 +505,17 @@ class Session(QObject):
             self.errorMessage.emit("No document open.")
             return False
 
+        needed = self._space_needed(opts)
+        if not self._make_room(needed):
+            self.errorMessage.emit(
+                "No space left for this task: "
+                f"{format_size(free_space(self.temp_path))} free on the disk "
+                "where the app keeps its working copies, about "
+                f"{format_size(needed + FREE_SPACE_RESERVE)} needed. "
+                "Free some disk space and try again."
+            )
+            return False
+
         src = self.current
         out = self._new_temp(".pdf")
         if description:
@@ -508,6 +577,7 @@ class Session(QObject):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
             self.worker.wait()
+        self._temp_lock.unlock()  # on Windows a held lock file cannot be deleted
         try:
             self.temp_dir.cleanup()
         except OSError:
@@ -612,6 +682,46 @@ class Session(QObject):
         it belongs to is closed or replaced."""
         if self._saved_copy is not None:
             self._saved_copy.unlink(missing_ok=True)
+
+    def _space_needed(self, opts: dict[str, Any]) -> int:
+        """About how much a tool needs in the temp folder: the new version
+        of the document (as big as now, plus any PDF it adds) and as much
+        again for the tool's own work files."""
+        size = self.current.stat().st_size if self.current else 0
+        for value in opts.values():
+            if isinstance(value, Path) and value.is_file():
+                size += value.stat().st_size
+        return 2 * size
+
+    def _make_room(self, needed: int) -> bool:
+        """True if `needed` bytes and the reserve are free in the temp folder.
+        When they are not, the oldest undo steps are deleted, one by one, but
+        only if deleting them can free enough: otherwise they are kept."""
+        want = needed + FREE_SPACE_RESERVE
+        if free_space(self.temp_path) >= want:
+            return True
+        could_free = sum(
+            p.stat().st_size
+            for p in self.undo_stack
+            if p != self._saved_copy and p.exists()
+        )
+        if free_space(self.temp_path) + could_free < want:
+            return False
+        dropped = 0
+        while free_space(self.temp_path) < want and self.undo_stack:
+            oldest = self.undo_stack.pop(0)
+            if oldest != self._saved_copy:
+                oldest.unlink(missing_ok=True)
+            dropped += 1
+        if dropped:
+            what = (
+                "the oldest undo step was"
+                if dropped == 1
+                else f"the {dropped} oldest undo steps were"
+            )
+            self.statusMessage.emit(f"Low on disk space: {what} removed.")
+            self.undoAvailable.emit(self.can_undo)
+        return free_space(self.temp_path) >= needed + FREE_SPACE_RESERVE
 
     def _new_temp(self, suffix: str) -> Path:
         self._temp_counter += 1

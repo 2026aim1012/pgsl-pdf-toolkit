@@ -206,11 +206,17 @@ def test_save_through_a_shortcut_updates_the_real_file(qapp, tmp_path):
 
 
 def test_temp_copies_do_not_pile_up(qapp, tmp_path):
+    from pdf_toolkit.gui.session import LOCK_NAME
+
     session = Session()
+
+    def copies() -> set[Path]:  # the lock file only marks the folder in use
+        return {p for p in session.temp_path.iterdir() if p.name != LOCK_NAME}
+
     try:
         for i in range(6):
             assert session.open(F.plain(tmp_path, 2, f"doc{i}.pdf"))
-        assert len(list(session.temp_path.iterdir())) == 1
+        assert len(copies()) == 1
         # save, then many edits, then save again: no copy is left behind
         for _ in range(3):
             for _ in range(4):
@@ -218,9 +224,9 @@ def test_temp_copies_do_not_pile_up(qapp, tmp_path):
                 wait(qapp, session)
             assert session.save()
         kept = {session.current, *session.undo_stack}
-        assert set(session.temp_path.iterdir()) <= kept
+        assert copies() <= kept
         session.close()
-        assert list(session.temp_path.iterdir()) == []
+        assert copies() == set()
     finally:
         session.cleanup()
 
