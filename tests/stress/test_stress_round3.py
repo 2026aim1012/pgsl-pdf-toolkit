@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pdf_factory as F
+import pikepdf
 import pytest
 from PySide6.QtCore import QLockFile
 
@@ -230,3 +231,224 @@ def test_an_unreadable_temp_folder_is_skipped(tmp_path):
         assert remove_stale_temp_folders(root) == []
     finally:
         root.chmod(0o700)
+
+
+# ── R3-07  PDF -> Images left half a set of pictures when cancelled ───────
+
+
+class CancelAtPage:
+    """A reporter that cancels when the tool reaches page `page` (1-based)."""
+
+    def __init__(self, page: int) -> None:
+        self.page = page
+
+    def __call__(self, done: int, total: int, msg: str = "") -> None:
+        if done + 1 >= self.page:
+            from pdf_toolkit.gui.session import Cancelled
+
+            raise Cancelled("Operation cancelled by user")
+
+    def check_cancelled(self) -> None:
+        pass
+
+
+def pictures_folder(tmp_path: Path) -> Path:
+    """A folder that already holds a picture with the name the export wants
+    first, and another file: both must survive."""
+    out = tmp_path / "pictures"
+    out.mkdir()
+    (out / "doc_page001.png").write_bytes(b"an older picture")
+    (out / "notes.txt").write_text("keep me")
+    return out
+
+
+def test_pdf_to_images_takes_back_its_pictures_when_cancelled(tmp_path):
+    from pdf_toolkit.core import converter
+    from pdf_toolkit.gui.session import Cancelled
+
+    pdf = F.plain(tmp_path, 6, "doc.pdf")
+    out = pictures_folder(tmp_path)
+
+    with pytest.raises(Cancelled):
+        converter.pdf_to_images(CancelAtPage(4), pdf, out, dpi=30)
+
+    assert sorted(p.name for p in out.iterdir()) == ["doc_page001.png", "notes.txt"]
+    assert (out / "doc_page001.png").read_bytes() == b"an older picture"
+
+
+def test_pdf_to_images_takes_back_its_pictures_when_the_disk_is_full(
+    tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    from pdf_toolkit.core import converter
+
+    pdf = F.plain(tmp_path, 6, "doc.pdf")
+    out = pictures_folder(tmp_path)
+    real_save = Image.Image.save
+    saved = []
+
+    def save_until_full(self, path, *args, **kwargs):
+        if len(saved) == 3:  # the 4th picture: half written, then the disk is full
+            Path(path).write_bytes(b"half a picture")
+            raise OSError(28, "No space left on device")
+        saved.append(path)
+        return real_save(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", save_until_full)
+    with pytest.raises(OSError, match="No space left"):
+        converter.pdf_to_images(lambda *a: None, pdf, out, dpi=30)
+
+    assert sorted(p.name for p in out.iterdir()) == ["doc_page001.png", "notes.txt"]
+
+
+def test_cancel_in_the_app_leaves_no_pictures(qapp, tmp_path):
+    """Through the Session and its thread, as the Cancel button does it."""
+    session = Session()
+    started = []
+    session.progress.connect(lambda done, total: started.append(done))
+    out = tmp_path / "pictures"
+    pdf = F.plain(tmp_path, 120, "long.pdf")
+    try:
+        assert session.run(ops.pdf_to_images, None, "", pdf, out, 100)
+        end = time.monotonic() + 30
+        while not any(d > 1 for d in started) and time.monotonic() < end:
+            qapp.processEvents()
+            time.sleep(0.002)
+        session.cancel()
+        wait(qapp, session)
+        assert not session.busy
+        assert list(out.glob("*.png")) == []
+    finally:
+        session.cleanup()
+
+
+# ── round-3 stress: memory, repeated use, the window under load ───────────
+
+
+def test_repeated_edits_and_undo_do_not_keep_growing_memory(qapp, tmp_path):
+    """60 edit + undo rounds on a 60-page PDF: memory must settle, not keep
+    growing (a leak would show here: each round copies the PDF twice)."""
+    import gc
+
+    import psutil
+
+    process = psutil.Process()
+    session = Session()
+    assert session.open(F.plain(tmp_path, 60))
+
+    def rounds(count: int) -> None:
+        for _ in range(count):
+            assert session.apply(ops.rotate_pages, angle=90)
+            wait(qapp, session)
+            assert session.apply(ops.apply_watermark, text="DRAFT")
+            wait(qapp, session)
+            assert session.undo()
+            assert session.undo()
+
+    try:
+        rounds(10)  # warm up: caches, fonts, Qt
+        gc.collect()
+        before = process.memory_info().rss
+        rounds(60)
+        gc.collect()
+        grown = process.memory_info().rss - before
+        assert grown < 60 * 2**20, f"memory grew by {grown / 2**20:.0f} MB"
+        # still a good document after all that, and it saves
+        out = tmp_path / "after.pdf"
+        assert session.apply(ops.rotate_pages, angle=180)
+        wait(qapp, session)
+        assert session.save_as(out)
+        with pikepdf.open(out) as pdf:
+            assert len(pdf.pages) == 60
+    finally:
+        session.cleanup()
+
+
+def test_the_window_stays_usable_under_rapid_use(qapp, tmp_path, monkeypatch):
+    """Open and close documents, flip pages, switch tool groups and themes,
+    resize; then scroll the Toolkit and turn pages while a long task runs.
+    No error may escape, and the window must keep reacting."""
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    from pdf_toolkit.gui.main_window import MainWindow
+
+    errors: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _t, value, _tb: errors.append(value))
+    window = MainWindow(session=Session())
+    window.session.confirm_discard = None
+    window.resize(1280, 720)
+    window.show()
+    QTest.qWaitForWindowExposed(window)
+    session, toolkit = window.session, window.toolkit_panel
+    docs = [F.plain(tmp_path, 40, f"doc{i}.pdf") for i in range(3)]
+    docs.append(F.mixed(tmp_path))
+    slowest = 0.0
+
+    def pump() -> None:
+        nonlocal slowest
+        started = time.perf_counter()
+        qapp.processEvents()
+        slowest = max(slowest, time.perf_counter() - started)
+
+    for round_number in range(4):
+        for doc in docs:
+            assert session.open(doc)
+            for index in range(session.page_count * 2):
+                session.set_page(index % session.page_count)
+                pump()
+        for category in [0, 3, 1, 4, 2] * 3:
+            toolkit._show_category(category)
+            pump()
+        window.set_dark_mode(round_number % 2 == 0)
+        window.resize(1000 + 60 * round_number, 640 + 20 * round_number)
+        pump()
+        session.close()
+        pump()
+
+    # A long task in the background; meanwhile the user scrolls the tools
+    # and keeps turning pages
+    assert session.open(F.plain(tmp_path, 300, "long.pdf"))
+    toolkit._show_category(0)
+    bar = toolkit.tools_scroll.verticalScrollBar()
+    viewport = toolkit.tools_scroll.viewport()
+    point = QPointF(viewport.mapTo(window, viewport.rect().center()))
+    assert session.apply(ops.apply_watermark, text="DRAFT")
+    turns = 0
+    end = time.monotonic() + 120
+    while session.busy and time.monotonic() < end:
+        QTest.wheelEvent(
+            window.windowHandle(), point, QPoint(0, -120 if turns % 20 < 10 else 120)
+        )
+        session.set_page(turns % session.page_count)
+        turns += 1
+        pump()
+    wait(qapp, session)
+
+    assert not session.busy
+    assert session.page_count == 300
+    assert turns > 0 and bar.maximum() > 0
+    assert errors == []
+    assert slowest < 2.0, f"the window froze for {slowest:.1f} s"
+    window.set_dark_mode(False)
+    session.cleanup()
+
+
+def test_closing_after_work_removes_the_working_copies(qapp, tmp_path, monkeypatch):
+    import pdf_toolkit.gui.main_window as main_window_module
+    from pdf_toolkit.gui.main_window import MainWindow
+
+    monkeypatch.setattr(main_window_module, "ask_save_changes", lambda *a: "discard")
+    window = MainWindow(session=Session())
+    session = window.session
+    folder = session.temp_path
+    assert session.open(F.plain(tmp_path, 10))
+    assert session.apply(ops.rotate_pages, angle=90)
+    wait(qapp, session)
+    assert session.modified
+
+    assert window.close()  # "Discard" was chosen
+
+    assert not folder.exists()
+    assert not session.busy

@@ -104,8 +104,8 @@ def pdf_to_images(reporter, pdf, out_dir, dpi=150, stem=None) -> list[Path]:
     with PDFIUM_LOCK:
         doc = pdfium.PdfDocument(str(pdf))
         total = len(doc)
+    results: list[Path] = []
     try:
-        results = []
         digits = max(3, len(str(total)))  # page0999 sorts before page1000
         for i in range(total):
             _progress(reporter, i, total, f"Saving page {i + 1}/{total}")
@@ -135,9 +135,16 @@ def pdf_to_images(reporter, pdf, out_dir, dpi=150, stem=None) -> list[Path]:
             out = free_path(
                 out_dir / fit_file_name(name, f"_page{i + 1:0{digits}d}.png")
             )
+            results.append(out)  # before saving: a half-written file goes too
             img.save(out)
-            results.append(out)
         return results
+    except BaseException:
+        # Cancelled or failed (disk full...): take back the pictures this run
+        # saved, so no half set is left in the folder, as Split does. Files
+        # that were there before are never touched (free_path chose new names).
+        for path in results:
+            path.unlink(missing_ok=True)
+        raise
     finally:
         with PDFIUM_LOCK:
             doc.close()
