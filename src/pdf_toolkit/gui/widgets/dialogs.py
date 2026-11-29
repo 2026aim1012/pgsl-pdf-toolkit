@@ -121,6 +121,13 @@ class MessageDialog(QDialog):
         default: str | None = None,
     ) -> None:
         super().__init__(parent)
+        if sys.platform == "darwin" and parent is not None:
+            # On a Mac, slide the window down from the app's title bar (a
+            # "sheet"), like Mac apps do. A free-floating window opened
+            # outside the app's full-screen space: the screen switched to
+            # the desktop to show it, then back again.
+            self.setWindowFlags(Qt.WindowType.Sheet)
+            self.setWindowModality(Qt.WindowModality.WindowModal)
         self.kind = kind if kind in KINDS else "info"
         self.choice: str | None = None
         self.buttons: dict[str, QPushButton] = {}

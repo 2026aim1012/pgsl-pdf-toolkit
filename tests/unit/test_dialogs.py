@@ -5,11 +5,13 @@ Run with:  uv run pytest tests/unit/test_dialogs.py -v
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pikepdf
 import pytest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from pdf_toolkit.core.page_ops import insert_pages
 from pdf_toolkit.gui.session import Session
@@ -123,6 +125,21 @@ def test_technical_details_are_folded_away(qapp):
     assert dialog.details_text.isVisibleTo(dialog)
     assert dialog.details_text.toPlainText() == "Trace 123"
     assert "Hide" in dialog.details_button.text()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac only")
+def test_on_a_mac_windows_open_as_sheets_of_the_app(qapp):
+    """Bug from user testing: in full screen the window opened on the
+    desktop instead of over the app."""
+    parent = QWidget()
+    dialog = MessageDialog(parent, "warning", "Delete 1 page?")
+    assert dialog.windowType() == Qt.WindowType.Sheet
+    assert dialog.windowModality() == Qt.WindowModality.WindowModal
+
+
+def test_windows_without_a_parent_stay_normal_dialogs(qapp):
+    dialog = MessageDialog(None, "info", "Hello")
+    assert dialog.windowType() == Qt.WindowType.Dialog
 
 
 @pytest.mark.parametrize("key", ["save", "discard", "cancel", None])
