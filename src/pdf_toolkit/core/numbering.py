@@ -293,12 +293,18 @@ def page_numbers(
 
         _check_cancelled(reporter)
 
+        temp_out = None
         if src_path.resolve() == out_path.resolve():
             temp_out = out_path.with_name(f".{out_path.stem}.num_tmp{out_path.suffix}")
             pdf.save(temp_out)
-            temp_out.replace(out_path)
         else:
             pdf.save(out_path)
+
+    # Numbering a file in place: replace it only now that pikepdf has closed
+    # it. Windows refuses to replace a file that is still open ("Access is
+    # denied"); Linux and macOS allowed it.
+    if temp_out is not None:
+        temp_out.replace(out_path)
 
     _report(reporter, total, total, "Page numbering complete")
 

@@ -71,9 +71,16 @@ def peak_memory_bytes() -> int | None:
 
         counters = Counters()
         counters.cb = ctypes.sizeof(Counters)
-        get_info = ctypes.windll.psapi.GetProcessMemoryInfo
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
-        if get_info(handle, ctypes.byref(counters), counters.cb):
+        current = ctypes.windll.kernel32.GetCurrentProcess
+        current.restype = wintypes.HANDLE  # without these, ctypes passes the
+        get_info = ctypes.windll.psapi.GetProcessMemoryInfo  # 64-bit handle
+        get_info.argtypes = [  # as a 32-bit int and the call fails
+            wintypes.HANDLE,
+            ctypes.POINTER(Counters),
+            wintypes.DWORD,
+        ]
+        get_info.restype = wintypes.BOOL
+        if get_info(current(), ctypes.byref(counters), counters.cb):
             return int(counters.PeakWorkingSetSize)
         return None
     if sys.platform.startswith("linux"):

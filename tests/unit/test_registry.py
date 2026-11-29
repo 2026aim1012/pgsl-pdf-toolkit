@@ -152,11 +152,12 @@ def test_registry_bind_session():
 
     # Read-only op injects session.current when src_path not provided
     result = bound["read"](reporter=None)
-    assert result == "content of /tmp/active_document.pdf"
+    # str(Path) uses the system's separator ("\\tmp\\..." on Windows)
+    assert result == f"content of {Path('/tmp/active_document.pdf')}"
 
     # Explicit src_path is respected
     result_explicit = bound["read"](reporter=None, src_path=Path("/custom/path.pdf"))
-    assert result_explicit == "content of /custom/path.pdf"
+    assert result_explicit == f"content of {Path('/custom/path.pdf')}"
 
 
 def test_default_registry_contents():
