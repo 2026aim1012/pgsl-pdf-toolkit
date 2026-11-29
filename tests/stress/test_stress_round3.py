@@ -328,7 +328,13 @@ def test_cancel_in_the_app_leaves_no_pictures(qapp, tmp_path):
 
 def test_repeated_edits_and_undo_do_not_keep_growing_memory(qapp, tmp_path):
     """60 edit + undo rounds on a 60-page PDF: memory must settle, not keep
-    growing (a leak would show here: each round copies the PDF twice)."""
+    growing (a leak would show here: each round copies the PDF twice).
+
+    Single readings are not enough: the memory allocator sometimes keeps a
+    large freed block (about 56 MB, the size of the watermark picture) for a
+    while, so a reading jumps up and later comes back down (measured: 82 MB,
+    then 138 MB, then 82 MB again, over 120 rounds). A leak instead raises
+    the floor, so the lowest readings early and late are compared."""
     import gc
 
     import psutil
@@ -348,12 +354,16 @@ def test_repeated_edits_and_undo_do_not_keep_growing_memory(qapp, tmp_path):
 
     try:
         rounds(10)  # warm up: caches, fonts, Qt
-        gc.collect()
-        before = process.memory_info().rss
-        rounds(60)
-        gc.collect()
-        grown = process.memory_info().rss - before
-        assert grown < 60 * 2**20, f"memory grew by {grown / 2**20:.0f} MB"
+        readings = []
+        for _ in range(6):
+            rounds(10)
+            gc.collect()
+            readings.append(process.memory_info().rss)
+        early, late = min(readings[:3]), min(readings[3:])
+        shown = [round(r / 2**20) for r in readings]
+        assert late - early < 30 * 2**20, (
+            f"memory floor rose: MB after each 10 rounds {shown}"
+        )
         # still a good document after all that, and it saves
         out = tmp_path / "after.pdf"
         assert session.apply(ops.rotate_pages, angle=180)
