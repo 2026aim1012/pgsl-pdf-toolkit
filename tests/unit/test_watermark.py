@@ -33,6 +33,7 @@ def covered_fraction(path: Path) -> float:
 def test_watermark_visible_without_system_fonts(tmp_path, monkeypatch):
     """Like a Mac without the Linux fonts: still a big, readable watermark."""
     monkeypatch.setattr(ops, "_WATERMARK_FONTS", [tmp_path / "missing.ttf"])
+    monkeypatch.setattr(ops, "_WIDE_FONTS", [])
     src = blank_pdf(tmp_path / "in.pdf")
     out = tmp_path / "out.pdf"
 

@@ -265,3 +265,46 @@ def test_split_finished_says_where_the_files_are(qapp, tmp_path, monkeypatch):
     assert "a_part2_pages4-8.pdf" in shown[0]
     assert "The open PDF has not changed." in shown[0]
     session.cleanup()
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        # our own checks: shown as they are
+        ("Cannot delete all pages from the document.", None),
+        ("At least 2 files required to merge.", None),
+        ("Watermark text cannot be empty.", None),
+        # program errors: turned into plain words
+        (
+            (
+                "Could not open notes.pdf: Failed to load document "
+                "(PDFium: Data format error)."
+            ),
+            "damaged",
+        ),
+        ("/tmp/x.pdf: unable to find trailer dictionary", "damaged"),
+        ("Failed to load document (PDFium: Incorrect password error).", "password"),
+        ("Failed to save a.pdf: [Errno 28] No space left on device", "space"),
+        (
+            "order must list every page from 0 to 9 exactly once, got [0, 1]",
+            "could not be completed",
+        ),
+        ("KeyError: '/Root'", "could not be completed"),
+    ],
+)
+def test_error_popup_wording(qapp, monkeypatch, raw, expected):
+    """Stress test finding: helpful messages such as "Cannot delete all
+    pages" were hidden behind "The task could not be completed"."""
+    session, toolkit = make_toolkit()
+    shown = []
+    monkeypatch.setattr(
+        toolkit, "_show_warning", lambda title, text: shown.append(text)
+    )
+
+    toolkit._on_operation_error(raw)
+
+    if expected is None:
+        assert shown == [raw]
+    else:
+        assert expected in shown[0] and raw not in shown[0]
+    session.cleanup()

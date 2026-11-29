@@ -26,6 +26,28 @@ def _flatten(path, tmpdir):
     return str(path)
 
 
+# PDF pages must be between 3 and 14400 points on each side.
+_MIN_PT, _MAX_PT = 3.0, 14400.0
+
+
+def _page_size(width_px, height_px, dpi):
+    """Page size for one image: its normal size, but scaled up if it is tiny
+    (a 1 x 1 pixel icon) or down if it is huge (a very long screenshot),
+    because PDF pages cannot be smaller than 3 or bigger than 14400 points.
+    Before this, such images made the whole conversion fail."""
+    width = width_px * 72 / dpi[0]
+    height = height_px * 72 / dpi[1]
+    scale = 1.0
+    if max(width, height) > _MAX_PT:
+        scale = _MAX_PT / max(width, height)
+    if min(width, height) * scale < _MIN_PT:
+        scale = min(_MIN_PT / min(width, height), _MAX_PT / max(width, height))
+    width, height = width * scale, height * scale
+    width = min(max(width, _MIN_PT), _MAX_PT)
+    height = min(max(height, _MIN_PT), _MAX_PT)
+    return width, height, width, height
+
+
 def images_to_pdf(reporter, images, out_path) -> Path:
     images = [Path(p) for p in images]
     if not images:
@@ -39,13 +61,18 @@ def images_to_pdf(reporter, images, out_path) -> Path:
                 _progress(reporter, i, len(images), f"Reading {p.name}")
                 files.append(_flatten(p, tmp))
             reporter.set_message("Writing PDF…")
-            part.write_bytes(img2pdf.convert(files))
+            part.write_bytes(img2pdf.convert(files, layout_fun=_page_size))
             reporter.check_cancelled()
             os.replace(part, out_path)  # fearless save
     finally:
         part.unlink(missing_ok=True)  # no half-written file on cancel/error
     _progress(reporter, len(images), len(images), f"Created {out_path.name}")
     return out_path
+
+
+# Longest side of a page image. A4 at 600 DPI is about 7000 pixels; 9000 stays
+# under the size Pillow warns about.
+MAX_IMAGE_SIDE_PX = 9_000
 
 
 def pdf_to_images(reporter, pdf, out_dir, dpi=150) -> list[Path]:
@@ -57,7 +84,13 @@ def pdf_to_images(reporter, pdf, out_dir, dpi=150) -> list[Path]:
         results = []
         for i in range(total):
             _progress(reporter, i, total, f"Saving page {i + 1}/{total}")
-            img = doc[i].render(scale=dpi / 72).to_pil()
+            page = doc[i]
+            # Poster-size pages at high DPI would need gigabytes of memory
+            # (a 3000 pt page at 600 DPI is 25000 x 25000 pixels), so the
+            # longest side is capped. Normal pages are never affected.
+            longest_pt = max(page.get_size())
+            scale = min(dpi / 72, MAX_IMAGE_SIDE_PX / max(longest_pt, 1.0))
+            img = page.render(scale=scale).to_pil()
             out = out_dir / f"{pdf.stem}_page{i + 1:03d}.png"
             img.save(out)
             results.append(out)

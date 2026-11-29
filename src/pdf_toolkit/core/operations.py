@@ -10,6 +10,7 @@ Follows the team backend contract:
 
 from __future__ import annotations
 
+import functools
 import io
 import math
 from collections.abc import Callable, Sequence
@@ -26,7 +27,12 @@ from pdf_toolkit.core.converter import (
 from pdf_toolkit.core.converter import (
     pdf_to_images as _converter_pdf_to_images,
 )
-from pdf_toolkit.core.page_ops import insert_pages, reorder_pages, split_pdf
+from pdf_toolkit.core.page_ops import (
+    copy_pages,
+    insert_pages,
+    reorder_pages,
+    split_pdf,
+)
 
 if TYPE_CHECKING:
     from pdf_toolkit.core.registry import OperationsRegistry
@@ -184,7 +190,7 @@ def merge_pdfs(
     for idx, f in enumerate(merge_files):
         _check_cancelled(reporter)
         with pikepdf.open(f) as p:
-            merged.pages.extend(p.pages)
+            copy_pages(merged, p)
         _report(reporter, idx + 1, len(merge_files), f"Merged {f.name}")
 
     _check_cancelled(reporter)
@@ -192,17 +198,38 @@ def merge_pdfs(
     _report(reporter, len(merge_files), len(merge_files), "Merge complete")
 
 
-# Fonts for the watermark text. English text uses a bold system font
-# (Windows, macOS or Linux), and if none is found, Pillow's own font.
-# Hindi text needs the Devanagari font that ships with the project;
-# it has no English letters, so it is only used for Hindi.
+# Fonts for the watermark text. Each script needs a font that has its
+# letters, so we try fonts in this order and keep the first that can draw
+# every letter of the text:
+#   1. fonts for the script of the text (Hindi, Punjabi),
+#   2. bold English fonts (Windows, macOS, Linux),
+#   3. big "covers almost everything" fonts, for mixed text,
+#   4. Pillow's own font (English only).
 _RESOURCES = Path(__file__).resolve().parent.parent / "resources"
 _DEVANAGARI_FONT = _RESOURCES / "NotoSansDevanagari-Regular.ttf"
+_GURMUKHI_FONTS = [
+    Path("C:/Windows/Fonts/raavi.ttf"),
+    Path("C:/Windows/Fonts/raavib.ttf"),
+    Path("/System/Library/Fonts/Supplemental/Gurmukhi MN.ttc"),
+    Path("/System/Library/Fonts/Supplemental/Gurmukhi Sangam MN.ttc"),
+    Path("/System/Library/Fonts/Supplemental/Gurmukhi.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoSansGurmukhi-Bold.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoSansGurmukhi-Regular.ttf"),
+    Path("/usr/share/fonts/truetype/lohit-punjabi/Lohit-Gurmukhi.ttf"),
+]
 _WATERMARK_FONTS = [
     Path("C:/Windows/Fonts/arialbd.ttf"),
     Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
     Path("/Library/Fonts/Arial Bold.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+]
+_WIDE_FONTS = [
+    Path("C:/Windows/Fonts/NirmalaB.ttf"),
+    Path("C:/Windows/Fonts/Nirmala.ttf"),
+    Path("C:/Windows/Fonts/Nirmala.ttc"),
+    Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    Path("/Library/Fonts/Arial Unicode.ttf"),
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
 ]
 
 
@@ -211,21 +238,85 @@ def _has_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097f" for ch in text)
 
 
+def _has_gurmukhi(text: str) -> bool:
+    """True if the text contains Punjabi (Gurmukhi) letters."""
+    return any("\u0a00" <= ch <= "\u0a7f" for ch in text)
+
+
+def clean_watermark_text(text: str) -> str:
+    """Watermarks are one line: turn line breaks, tabs and repeated spaces
+    into single spaces (a line break used to crash the watermark)."""
+    return " ".join(str(text or "").split())
+
+
+@functools.lru_cache(maxsize=32)
+def _font_letters(path: str) -> frozenset[int] | None:
+    """Every character the font file has a shape for, or None if we cannot
+    tell (fontTools comes with fpdf2, so it is normally there)."""
+    try:
+        from fontTools.ttLib import TTFont
+
+        with TTFont(path, fontNumber=0, lazy=True) as font:
+            return frozenset(font.getBestCmap() or {})
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _missing_letters(path: Path | None, text: str) -> list[str]:
+    """Letters of `text` the font at `path` cannot draw (they would come out
+    as empty boxes). path None = Pillow's own font, which only has English
+    letters."""
+    letters = [ch for ch in dict.fromkeys(text) if not ch.isspace()]
+    if path is None:
+        return [ch for ch in letters if not " " <= ch <= "~"]
+    known = _font_letters(str(path))
+    if known is None:
+        return []
+    # Joining marks (zero-width joiner and similar) are not drawn on their own.
+    return [ch for ch in letters if ord(ch) not in known and ch not in "\u200c\u200d"]
+
+
 def _watermark_font(
     text: str, size: int
 ) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Return a font of `size` pixels that can draw `text`."""
-    candidates = [_DEVANAGARI_FONT] if _has_devanagari(text) else _WATERMARK_FONTS
-    for path in candidates:
-        if path.is_file():
-            try:
-                return ImageFont.truetype(str(path), size)
-            except OSError:
-                continue
-    # Last resort: Pillow's built-in font, at the requested size. Without a
-    # size it is only 10 pixels, which made the watermark almost invisible
-    # on Macs (the old code only looked for Linux fonts).
-    return ImageFont.load_default(size=size)
+    """Return a font of `size` pixels that can draw every letter of `text`.
+
+    Raises ValueError (shown to the user) if no font on this computer can.
+    """
+    candidates: list[Path] = []
+    if _has_devanagari(text):
+        candidates.append(_DEVANAGARI_FONT)
+    if _has_gurmukhi(text):
+        candidates += _GURMUKHI_FONTS
+    candidates += _WATERMARK_FONTS + _WIDE_FONTS
+
+    fewest_missing: list[str] | None = None
+    for path in [*candidates, None]:
+        if path is not None and not path.is_file():
+            continue
+        missing = _missing_letters(path, text)
+        if missing:
+            if fewest_missing is None or len(missing) < len(fewest_missing):
+                fewest_missing = missing
+            continue
+        if path is None:
+            # Pillow's built-in font, at the requested size. Without a size
+            # it is only 10 pixels, which was almost invisible on Macs.
+            return ImageFont.load_default(size=size)
+        try:
+            return ImageFont.truetype(str(path), size)
+        except OSError:
+            continue
+    letters = " ".join(fewest_missing or [])
+    raise ValueError(
+        f"No font on this computer can draw these letters: {letters}. "
+        "Remove them or use different text."
+    )
+
+
+# Largest side, in pixels, of a watermark picture. A 2400-pixel picture is
+# sharp on any normal page; a poster-size page no longer needs gigabytes.
+_WATERMARK_MAX_PX = 2400
 
 
 def _create_watermark_buffer(
@@ -235,14 +326,11 @@ def _create_watermark_buffer(
     opacity: float = 0.3,
     rotation: float = 45.0,
 ) -> io.BytesIO:
-    """Create a transparent 1-page PDF stream containing centered rotated watermark text."""
-    scale = 2.0
+    """Create a transparent 1-page PDF, the size of the page, with the text
+    turned by `rotation` degrees in its centre."""
+    scale = min(2.0, _WATERMARK_MAX_PX / max(width_pt, height_pt, 1.0))
     w_px = max(50, int(width_pt * scale))
     h_px = max(50, int(height_pt * scale))
-
-    txt_canvas_size = max(w_px, h_px) * 2
-    txt_im = Image.new("RGBA", (txt_canvas_size, txt_canvas_size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(txt_im)
 
     alpha = int(max(0.01, min(1.0, opacity)) * 255)
     font_size = max(14, int(min(w_px, h_px) / 8))
@@ -255,22 +343,33 @@ def _create_watermark_buffer(
     limits = [0.8 * w_px / cos_a if cos_a > 1e-6 else math.inf]
     limits.append(0.8 * h_px / sin_a if sin_a > 1e-6 else math.inf)
     max_width = min(limits)
-    text_width = d.textlength(text, font=font)
+    text_width = font.getlength(text)
     if text_width > max_width:
         smaller = max(10, int(font_size * max_width / text_width))
         font = _watermark_font(text, smaller)
 
-    # anchor="mm" puts the middle of the text exactly on the centre point.
-    centre = (txt_canvas_size // 2, txt_canvas_size // 2)
-    d.text(centre, text, fill=(100, 100, 100, alpha), font=font, anchor="mm")
+    # Draw the text on a small picture just big enough for it, turn that,
+    # and put it in the middle of a page-size picture. (The old code drew on
+    # a picture twice the page size, which was slow and used a lot of memory.)
+    left, top, right, bottom = font.getbbox(text, anchor="mm")
+    pad = 4
+    text_im = Image.new(
+        "RGBA", (int(right - left) + 2 * pad, int(bottom - top) + 2 * pad), (0, 0, 0, 0)
+    )
+    ImageDraw.Draw(text_im).text(
+        (pad - left, pad - top),
+        text,
+        fill=(100, 100, 100, alpha),
+        font=font,
+        anchor="mm",
+    )
+    turned = text_im.rotate(rotation, resample=Image.Resampling.BICUBIC, expand=True)
 
-    rotated = txt_im.rotate(rotation, resample=Image.Resampling.BILINEAR)
-    crop_x = (rotated.width - w_px) // 2
-    crop_y = (rotated.height - h_px) // 2
-    cropped = rotated.crop((crop_x, crop_y, crop_x + w_px, crop_y + h_px))
+    page_im = Image.new("RGBA", (w_px, h_px), (0, 0, 0, 0))
+    page_im.paste(turned, ((w_px - turned.width) // 2, (h_px - turned.height) // 2))
 
     buf = io.BytesIO()
-    cropped.save(buf, format="PDF", resolution=72.0 * scale)
+    page_im.save(buf, format="PDF", resolution=72.0 * scale)
     buf.seek(0)
     return buf
 
@@ -292,14 +391,10 @@ def _find_our_watermark(page: pikepdf.Page) -> pikepdf.Name | None:
     return None
 
 
-def _put_watermark_on_page(
-    pdf: pikepdf.Pdf, page: pikepdf.Page, watermark_page: pikepdf.Page
-) -> None:
-    """Draw `watermark_page` over `page`. If this app already watermarked the
-    page, the old watermark is swapped for the new one, so applying a
+def _put_watermark_on_page(page: pikepdf.Page, form: pikepdf.Object) -> None:
+    """Draw the watermark `form` over `page`. If this app already watermarked
+    the page, the old watermark is swapped for the new one, so applying a
     watermark twice never leaves two overlapping copies."""
-    form = pdf.copy_foreign(watermark_page.as_form_xobject())
-    form[_WATERMARK_MARK] = True
     old_name = _find_our_watermark(page)
     if old_name is None:
         page.add_overlay(form)
@@ -324,7 +419,8 @@ def apply_watermark(
     out_path = Path(out)
     if not src_path.is_file():
         raise FileNotFoundError(f"Source file not found: {src_path}")
-    if not text.strip():
+    text = clean_watermark_text(text)
+    if not text:
         raise ValueError("Watermark text cannot be empty.")
 
     _report(reporter, 0, 100, "Applying watermark...")
@@ -333,6 +429,10 @@ def apply_watermark(
     with pikepdf.open(src_path) as pdf:
         total = len(pdf.pages)
         target = set(pages) if pages is not None else set(range(total))
+        # Most PDFs use one or two page sizes, so the watermark is drawn once
+        # per size and shared by all pages of that size. (Drawing it for
+        # every page took ~100 s for 300 pages.)
+        by_size: dict[tuple[float, float], pikepdf.Object] = {}
 
         for idx, page in enumerate(pdf.pages):
             _check_cancelled(reporter)
@@ -340,15 +440,20 @@ def apply_watermark(
                 box = page.mediabox
                 w_pt = float(box[2] - box[0])
                 h_pt = float(box[3] - box[1])
-                wm_buf = _create_watermark_buffer(
-                    width_pt=w_pt,
-                    height_pt=h_pt,
-                    text=text,
-                    opacity=opacity,
-                    rotation=rotation,
-                )
-                with pikepdf.open(wm_buf) as wm_pdf:
-                    _put_watermark_on_page(pdf, page, wm_pdf.pages[0])
+                size = (round(w_pt, 1), round(h_pt, 1))
+                if size not in by_size:
+                    wm_buf = _create_watermark_buffer(
+                        width_pt=w_pt,
+                        height_pt=h_pt,
+                        text=text,
+                        opacity=opacity,
+                        rotation=rotation,
+                    )
+                    with pikepdf.open(wm_buf) as wm_pdf:
+                        form = pdf.copy_foreign(wm_pdf.pages[0].as_form_xobject())
+                    form[_WATERMARK_MARK] = True
+                    by_size[size] = form
+                _put_watermark_on_page(page, by_size[size])
 
             _report(reporter, idx + 1, total, f"Watermarked page {idx + 1}/{total}")
 

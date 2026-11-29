@@ -73,6 +73,19 @@ CATEGORIES = [
 OPEN_KEY = "\u2318O" if sys.platform == "darwin" else "Ctrl+O"
 
 
+def _is_plain_sentence(message: str) -> bool:
+    """True for a short, one-line message written for people, e.g.
+    "At least 2 files required to merge." Program errors (with file paths,
+    brackets or code names) are not shown as they are."""
+    return (
+        0 < len(message) <= 160
+        and "\n" not in message
+        and message.endswith(".")
+        and message[0].isupper()
+        and not any(ch in message for ch in "/\\()[]{}<>_=")
+    )
+
+
 class Toolkit(QWidget):
     """
     Right-side PDF toolkit panel.
@@ -808,8 +821,22 @@ class Toolkit(QWidget):
             friendly = "This PDF is password-protected. Unlock it before trying again."
         elif "not found" in lower or "no such file" in lower:
             friendly = "The file could not be found. It may have been moved or deleted."
-        elif "invalid pdf" in lower or "malformed" in lower or "damaged" in lower:
+        elif any(
+            word in lower
+            for word in (
+                "invalid pdf",
+                "malformed",
+                "damaged",
+                "data format error",
+                "trailer dictionary",
+                "not a pdf",
+            )
+        ):
             friendly = "This PDF appears to be damaged or is not a valid PDF file."
+        elif _is_plain_sentence(raw):
+            # Our own checks explain the problem in a short sentence, such as
+            # "Cannot delete all pages from the document." Show it as it is.
+            friendly = raw
         else:
             # Avoid dumping tracebacks or implementation details into the UI.
             friendly = (

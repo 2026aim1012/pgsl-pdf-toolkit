@@ -187,7 +187,8 @@ def test_insert_reports_progress_and_leaves_inputs_untouched(tmp_path):
 
     insert_pages(src, tmp_path / "out.pdf", rec, insert_path=other, at=0)
 
-    assert rec.calls == [(1, 3), (2, 3), (3, 3)]
+    # progress counts every page of the result as it is put in place
+    assert rec.calls == [(n, 5) for n in range(1, 6)]
     assert widths(src) == [100, 101]
     assert widths(other) == [500, 501, 502]
 

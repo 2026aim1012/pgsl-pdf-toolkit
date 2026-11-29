@@ -40,6 +40,23 @@ def _report(reporter: Reporter | None, done: int, total: int) -> None:
         reporter(done, total)
 
 
+def copy_pages(
+    dest: pikepdf.Pdf, source: pikepdf.Pdf, pages: Sequence[int] | None = None
+) -> None:
+    """Add pages of `source` (0-based; None = all) to the end of `dest`.
+
+    Uses pikepdf's add_pages_from when it exists (pikepdf 10.14+), because it
+    also brings the fill-in form fields along. The plain pages.append() copy
+    keeps the boxes visible but they stop working as form fields.
+    """
+    chosen = list(range(len(source.pages))) if pages is None else list(pages)
+    if hasattr(dest, "add_pages_from"):
+        dest.add_pages_from(source, chosen)
+    else:  # older pikepdf
+        for index in chosen:
+            dest.pages.append(source.pages[index])
+
+
 # ----------------------------------------------------------------------
 #  Reorder
 # ----------------------------------------------------------------------
@@ -140,11 +157,16 @@ def insert_pages(
                 f"cannot insert page(s) {bad}"
             )
 
-        # pikepdf copies each page (and what it uses: fonts, images) over
-        # from the other file when it is inserted.
-        for done, page_index in enumerate(chosen, start=1):
-            pdf.pages.insert(at + done - 1, other.pages[page_index])
-            _report(reporter, done, len(chosen))
+        # Copy the chosen pages (with what they use: fonts, images, form
+        # fields) to the end, then move them to their place.
+        copy_pages(pdf, other, chosen)
+        pages = list(pdf.pages)
+        new_order = pages[:at] + pages[count:] + pages[at:count]
+        while len(pdf.pages) > 0:
+            del pdf.pages[0]
+        for done, page in enumerate(new_order, start=1):
+            pdf.pages.append(page)
+            _report(reporter, done, len(new_order))
 
         pdf.save(out)
 
@@ -259,8 +281,7 @@ def split_pdf(
         written: list[Path] = []
         for number, (first, last) in enumerate(ranges, start=1):
             part = pikepdf.new()
-            for page in range(first - 1, last):
-                part.pages.append(pdf.pages[page])
+            copy_pages(part, pdf, range(first - 1, last))
             target = _free_path(folder / _part_name(name, number, first, last))
             part.save(target)
             written.append(target)

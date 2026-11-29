@@ -61,6 +61,7 @@ Backend Contract with core/:
   - Read-only tools: fn(reporter: Reporter, *args, **kwargs) -> Any
 """
 
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -350,9 +351,14 @@ class Session(QObject):
         if not self.current:
             return False
         target = Path(path)
+        # Write to a hidden file next to the target first, then swap it in.
+        # If the copy fails half-way (disk full, USB stick pulled out), the
+        # user's original file is left exactly as it was.
+        partial = target.with_name(f".{target.name}.saving")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.current, target)
+            shutil.copy2(self.current, partial)
+            os.replace(partial, target)
             self.source = target
             self._saved_copy = self.current
             self.modifiedChanged.emit(False)
@@ -360,6 +366,7 @@ class Session(QObject):
             self.statusMessage.emit(f"Saved to {target.name}")
             return True
         except OSError as e:
+            partial.unlink(missing_ok=True)
             self.errorMessage.emit(f"Failed to save {target.name}: {e}")
             return False
 
