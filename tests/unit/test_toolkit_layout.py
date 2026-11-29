@@ -6,7 +6,7 @@ Run with:  uv run pytest tests/unit/test_toolkit_layout.py -v
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QScrollArea
+from PySide6.QtWidgets import QLabel, QScrollArea
 
 from pdf_toolkit.gui.main_window import MainWindow
 from pdf_toolkit.gui.preview import PreviewPanel
@@ -246,24 +246,29 @@ def test_split_asks_for_a_folder_then_runs(qapp, tmp_path, monkeypatch):
 
 
 def test_split_finished_says_where_the_files_are(qapp, tmp_path, monkeypatch):
-    from pdf_toolkit.gui import toolkit as toolkit_module
+    from pdf_toolkit.gui.widgets.dialogs import MessageDialog
 
     session, toolkit = make_toolkit()
     shown, status = [], []
-    monkeypatch.setattr(
-        toolkit_module.QMessageBox,
-        "information",
-        staticmethod(lambda parent, title, text: shown.append(text)),
-    )
+    monkeypatch.setattr(MessageDialog, "exec", lambda dialog: shown.append(dialog))
     toolkit.requestStatus.connect(status.append)
+    toolkit._split_ranges = [(1, 3), (4, 8)]
 
     toolkit._split_finished(
         [tmp_path / "a_part1_pages1-3.pdf", tmp_path / "a_part2_pages4-8.pdf"]
     )
 
     assert status == [f"Split into 2 files in {tmp_path.name}."]
-    assert "a_part2_pages4-8.pdf" in shown[0]
-    assert "The open PDF has not changed." in shown[0]
+    dialog = shown[0]
+    assert dialog.kind == "success"
+    assert dialog.title_label.text() == "Split complete"
+    assert "The open PDF has not changed." in dialog.message_label.text()
+    assert dialog.file_list.count() == 2
+    second = dialog.file_list.itemWidget(dialog.file_list.item(1))
+    texts = " ".join(label.text() for label in second.findChildren(QLabel))
+    assert "Part 2" in texts and "Pages 4\u20138" in texts and "5 pages" in texts
+    assert "a_part2_pages4-8.pdf" in texts
+    assert toolkit._split_ranges is None  # not reused by the next split
     session.cleanup()
 
 
@@ -298,7 +303,9 @@ def test_error_popup_wording(qapp, monkeypatch, raw, expected):
     session, toolkit = make_toolkit()
     shown = []
     monkeypatch.setattr(
-        toolkit, "_show_warning", lambda title, text: shown.append(text)
+        toolkit,
+        "_show_error",
+        lambda title, text, details="": shown.append(text),
     )
 
     toolkit._on_operation_error(raw)

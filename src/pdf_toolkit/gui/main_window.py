@@ -32,9 +32,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -54,6 +54,11 @@ from pdf_toolkit.gui.explorer import ExplorerPanel
 from pdf_toolkit.gui.preview import PreviewPanel
 from pdf_toolkit.gui.session import Session
 from pdf_toolkit.gui.toolkit import Toolkit
+from pdf_toolkit.gui.widgets.dialogs import (
+    ask_save_changes,
+    shortcuts_body,
+    show_message,
+)
 from pdf_toolkit.gui.widgets.status_bar import StatusBarWidget
 
 if TYPE_CHECKING:
@@ -474,41 +479,28 @@ class MainWindow(QMainWindow):
     def _confirm_discard_changes(self) -> bool:
         """Before another file replaces the open one: Save, Discard or Cancel.
         Returns True when it is fine to go ahead."""
-        name = self.session.source.name if self.session.source else "This document"
-        reply = QMessageBox.question(
-            self,
-            "Unsaved Changes",
-            f"{name} has changes that are not saved yet.\n"
-            "Do you want to save them before opening another file?",
-            QMessageBox.StandardButton.Save
-            | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Save,
-        )
-        if reply == QMessageBox.StandardButton.Cancel:
+        choice = ask_save_changes(self, self._document_name(), "opening another file")
+        if choice == "cancel":
             return False
-        if reply == QMessageBox.StandardButton.Save:
+        if choice == "save":
             self._on_save()
             return not self.session.modified  # only go ahead if it was saved
         return True
+
+    def _document_name(self) -> str:
+        return self.session.source.name if self.session.source else "Untitled.pdf"
 
     def _on_close_document(self) -> None:
         if not self.session.has_document:
             return
         if self.session.modified:
-            reply = QMessageBox.question(
-                self,
-                "Unsaved Changes",
-                "The active document has unsaved edits.\nDo you want to save before closing?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save,
-            )
-            if reply == QMessageBox.StandardButton.Save:
-                self._on_save()
-            elif reply == QMessageBox.StandardButton.Cancel:
+            choice = ask_save_changes(self, self._document_name(), "closing it")
+            if choice == "cancel":
                 return
+            if choice == "save":
+                self._on_save()
+                if self.session.modified:  # saving failed or was cancelled
+                    return
 
         self.session.close()
 
@@ -519,53 +511,78 @@ class MainWindow(QMainWindow):
     # ── Dialogs ──────────────────────────────────────────────────────
 
     def _show_shortcuts_dialog(self) -> None:
-        msg = (
-            "<h3>Keyboard Shortcuts</h3>"
-            "<table cellpadding='4' cellspacing='2'>"
-            "<tr><th align='left'>Shortcut</th><th align='left'>Action</th></tr>"
-            "<tr><td><b>Ctrl + O</b></td><td>Open PDF document</td></tr>"
-            "<tr><td><b>Ctrl + Shift + O</b></td><td>Open folder in explorer</td></tr>"
-            "<tr><td><b>Ctrl + S</b></td><td>Save document</td></tr>"
-            "<tr><td><b>Ctrl + Shift + S</b></td><td>Save document as...</td></tr>"
-            "<tr><td><b>Ctrl + W</b></td><td>Close current document</td></tr>"
-            "<tr><td><b>Ctrl + Q</b></td><td>Exit application</td></tr>"
-            "<tr><td><b>Ctrl + Z</b></td><td>Undo last operation</td></tr>"
-            "<tr><td><b>Left / Right</b></td><td>Previous / Next page</td></tr>"
-            "<tr><td><b>Page Up / Down</b></td><td>Previous / Next page</td></tr>"
-            "<tr><td><b>Ctrl + Shift + Left / Right</b></td>"
-            "<td>Move the selected pages (in the thumbnails)</td></tr>"
-            "<tr><td><b>Tab / Shift + Tab</b></td><td>Move focus between controls</td></tr>"
-            "<tr><td><b>Space</b></td><td>Toggle selection / Activate focused button</td></tr>"
-            "<tr><td><b>Enter</b></td><td>Open selected file in Explorer</td></tr>"
-            "<tr><td><b>F8</b></td><td>Toggle Explorer panel</td></tr>"
-            "<tr><td><b>F9</b></td><td>Toggle Toolkit panel</td></tr>"
-            "<tr><td><b>Ctrl + 0</b></td><td>Reset panel layout</td></tr>"
-            "<tr><td><b>Ctrl + D</b></td><td>Toggle dark / light appearance mode</td></tr>"
-            "<tr><td><b>Escape</b></td><td>Cancel running operation</td></tr>"
-            "<tr><td><b>F1</b></td><td>Show this keyboard shortcuts guide</td></tr>"
-            "</table>"
+        groups = [
+            (
+                "Files",
+                [
+                    ("Ctrl + O", "Open a PDF"),
+                    ("Ctrl + Shift + O", "Open a folder in the Explorer"),
+                    ("Ctrl + S", "Save"),
+                    ("Ctrl + Shift + S", "Save As\u2026"),
+                    ("Ctrl + W", "Close the document"),
+                    ("Ctrl + Q", "Quit"),
+                ],
+            ),
+            (
+                "Editing",
+                [
+                    ("Ctrl + Z", "Undo the last change"),
+                    ("Escape", "Cancel the running task"),
+                    ("Ctrl + Shift + Left / Right", "Move the selected pages"),
+                ],
+            ),
+            (
+                "Moving around",
+                [
+                    ("Left / Right", "Previous / next page"),
+                    ("Page Up / Page Down", "Previous / next page"),
+                    ("Tab / Shift + Tab", "Next / previous control"),
+                    ("Space", "Select, or press the focused button"),
+                    ("Enter", "Open the selected file in the Explorer"),
+                ],
+            ),
+            (
+                "Window",
+                [
+                    ("F8", "Show or hide the Explorer"),
+                    ("F9", "Show or hide the Toolkit"),
+                    ("Ctrl + 0", "Reset the panel layout"),
+                    ("Ctrl + D", "Dark / light appearance"),
+                    ("F1", "This list"),
+                ],
+            ),
+        ]
+        show_message(
+            self,
+            "info",
+            "Keyboard shortcuts",
+            "Work faster without the mouse.",
+            body=shortcuts_body(groups),
         )
-        if sys.platform == "darwin":
-            msg += "<p>On a Mac, use <b>⌘ Cmd</b> wherever this says Ctrl.</p>"
-        QMessageBox.information(self, "Keyboard Shortcuts", msg)
 
     def _show_about_dialog(self) -> None:
-        msg = (
-            "<h3>PGSL PDF Toolkit</h3>"
-            f"<p><b>Version {__version__}</b></p>"
-            "<p>Developed for IIT Ropar Store & Purchase and Student Affairs sections.</p>"
-            "<p>A safe, fully offline desktop application for PDF manipulation:</p>"
-            "<ul>"
+        features = QLabel(
+            "<ul style='margin-left: -20px;'>"
             "<li>Merge, split, reorder, rotate, insert and delete pages</li>"
-            "<li>Image &lt;-&gt; PDF conversions</li>"
-            "<li>Lossless & lossy PDF compression</li>"
-            "<li>Bilingual Latin & Devanagari page numbering</li>"
-            "<li>Completely offline OCR</li>"
-            "<li>Safe multi-step Undo with isolated temporary copies</li>"
+            "<li>Images \u2194 PDF</li>"
+            "<li>Compression that never makes a file bigger</li>"
+            "<li>Watermarks and page numbers in English and Hindi</li>"
+            "<li>Text export and OCR, fully offline</li>"
+            "<li>Undo for every change; your original stays safe</li>"
             "</ul>"
-            "<p><i>Team: Piyush · Harsh · Johan · Chiranton</i></p>"
+            "<p>Made for the IIT Ropar Store &amp; Purchase and Student "
+            "Affairs sections.<br>"
+            "<i>Team: Piyush \u00b7 Harsh \u00b7 Johan \u00b7 Chiranton</i></p>"
         )
-        QMessageBox.about(self, "About PGSL PDF Toolkit", msg)
+        features.setTextFormat(Qt.TextFormat.RichText)
+        features.setWordWrap(True)
+        show_message(
+            self,
+            "info",
+            "PGSL PDF Toolkit",
+            f"Version {__version__} \u00b7 Works fully offline",
+            body=features,
+        )
 
     # ── Lifecycle ────────────────────────────────────────────────────
 
@@ -603,19 +620,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: Any) -> None:
         """Prompt to save if modified, then cleanup temporary session state."""
         if self.session.modified:
-            reply = QMessageBox.question(
-                self,
-                "Unsaved Changes",
-                "You have unsaved changes in your document.\nDo you want to save before exiting?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save,
-            )
-            if reply == QMessageBox.StandardButton.Save:
+            choice = ask_save_changes(self, self._document_name(), "quitting")
+            if choice == "save":
                 self._on_save()
-            elif reply == QMessageBox.StandardButton.Cancel:
-                event.ignore()
+            if choice == "cancel" or (choice == "save" and self.session.modified):
+                event.ignore()  # stay open; nothing is lost
                 return
 
         # Persist window geometry and splitter sizes

@@ -161,30 +161,26 @@ def test_main_window_document_lifecycle(qapp, tmp_path):
 
 
 def test_help_menu_dialogs(qapp, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    from pdf_toolkit.gui.widgets.dialogs import MessageDialog
+
     session = Session()
     window = MainWindow(session=session)
+    shown = []
+    monkeypatch.setattr(MessageDialog, "exec", lambda dialog: shown.append(dialog))
 
-    shortcuts_shown = []
-    about_shown = []
-
-    monkeypatch.setattr(
-        "pdf_toolkit.gui.main_window.QMessageBox.information",
-        lambda parent, title, text: shortcuts_shown.append((title, text)),
-    )
-    monkeypatch.setattr(
-        "pdf_toolkit.gui.main_window.QMessageBox.about",
-        lambda parent, title, text: about_shown.append((title, text)),
-    )
+    def all_text(dialog):
+        return " ".join(label.text() for label in dialog.findChildren(QLabel))
 
     window.act_shortcuts.trigger()
-    assert len(shortcuts_shown) == 1
-    assert "Keyboard Shortcuts" in shortcuts_shown[0][0]
-    assert "Ctrl + O" in shortcuts_shown[0][1]
+    assert len(shown) == 1
+    assert "Keyboard shortcuts" in shown[0].windowTitle()
+    assert "Open a PDF" in all_text(shown[0])
 
     window.act_about.trigger()
-    assert len(about_shown) == 1
-    assert "About" in about_shown[0][0]
-    assert "0.2.0" in about_shown[0][1]
+    assert len(shown) == 2
+    assert "0.2.0" in all_text(shown[1])
 
     window.close()
     session.cleanup()

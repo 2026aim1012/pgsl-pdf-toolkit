@@ -48,7 +48,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -58,6 +57,14 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_toolkit.core.page_ops import parse_split_points, split_ranges
+from pdf_toolkit.gui.widgets.dialogs import (
+    Choice,
+    ask,
+    page_text,
+    show_files_saved,
+    show_message,
+    show_text,
+)
 
 Operation = Callable[..., Any]
 
@@ -83,6 +90,56 @@ def _is_plain_sentence(message: str) -> bool:
         and message.endswith(".")
         and message[0].isupper()
         and not any(ch in message for ch in "/\\()[]{}<>_=")
+    )
+
+
+def friendly_error(raw: str) -> tuple[str, str]:
+    """Turn an error from the engines into a (title, message) people can
+    act on. Program details stay out; they go under "technical details"."""
+    lower = raw.lower()
+    if "permission" in lower or "access is denied" in lower:
+        return (
+            "Access denied",
+            (
+                "The file could not be changed. Check that you have permission "
+                "and that it is not open in another app."
+            ),
+        )
+    if "no space" in lower or "disk full" in lower:
+        return (
+            "Not enough disk space",
+            "There is not enough free space to finish this task.",
+        )
+    if "password" in lower or "encrypted" in lower:
+        return (
+            "This PDF is locked",
+            "This PDF is password-protected. Unlock it before trying again.",
+        )
+    if "not found" in lower or "no such file" in lower:
+        return (
+            "File not found",
+            "The file could not be found. It may have been moved or deleted.",
+        )
+    damaged = (
+        "invalid pdf",
+        "malformed",
+        "damaged",
+        "data format error",
+        "trailer dictionary",
+        "not a pdf",
+    )
+    if any(word in lower for word in damaged):
+        return (
+            "This PDF can\u2019t be read",
+            "This PDF appears to be damaged or is not a valid PDF file.",
+        )
+    if _is_plain_sentence(raw):
+        # Our own checks explain the problem in a short sentence, such as
+        # "Cannot delete all pages from the document." Show it as it is.
+        return "Can\u2019t do that", raw
+    return (
+        "Something went wrong",
+        "The task could not be completed. Please check the file and try again.",
     )
 
 
@@ -144,6 +201,7 @@ class Toolkit(QWidget):
         self._insert_pending: tuple[Any, int, int, str, str] | None = None
         # Start pages typed in the Split box, once they are valid (else None)
         self._split_points: list[int] | None = None
+        self._split_ranges: list[tuple[int, int]] | None = None
 
         self._build_ui()
         self._setup_accessibility()
@@ -812,37 +870,8 @@ class Toolkit(QWidget):
             self.compress_size_label.setText("Compression did not finish.")
 
         raw = str(message or "").strip()
-        lower = raw.lower()
-        if "permission" in lower or "access is denied" in lower:
-            friendly = "The file could not be changed because access was denied. Check that you have permission and that it is not open in another app."
-        elif "no space" in lower or "disk full" in lower:
-            friendly = "There is not enough free space to finish this task."
-        elif "password" in lower or "encrypted" in lower:
-            friendly = "This PDF is password-protected. Unlock it before trying again."
-        elif "not found" in lower or "no such file" in lower:
-            friendly = "The file could not be found. It may have been moved or deleted."
-        elif any(
-            word in lower
-            for word in (
-                "invalid pdf",
-                "malformed",
-                "damaged",
-                "data format error",
-                "trailer dictionary",
-                "not a pdf",
-            )
-        ):
-            friendly = "This PDF appears to be damaged or is not a valid PDF file."
-        elif _is_plain_sentence(raw):
-            # Our own checks explain the problem in a short sentence, such as
-            # "Cannot delete all pages from the document." Show it as it is.
-            friendly = raw
-        else:
-            # Avoid dumping tracebacks or implementation details into the UI.
-            friendly = (
-                "The task could not be completed. Please check the file and try again."
-            )
-        self._show_warning("Could not complete the task", friendly)
+        title, friendly = friendly_error(raw)
+        self._show_error(title, friendly, details=raw if raw != friendly else "")
 
     def _on_picked_files_changed(self, files: list[Path]) -> None:
         """Receive Explorer's picked-file list."""
@@ -1283,6 +1312,8 @@ class Toolkit(QWidget):
         source = getattr(self.session, "source", None)
         stem = Path(source).stem if source else "document"
         files = len(points) + 1
+        # Remember which pages go in each file, for the "Split complete" window
+        self._split_ranges = split_ranges(self.session.page_count, list(points))
         self.session.run(
             operation,
             on_done=self._split_finished,
@@ -1300,13 +1331,15 @@ class Toolkit(QWidget):
             return
         folder = files[0].parent
         self.requestStatus.emit(f"Split into {len(files)} files in {folder.name}.")
-        names = "\n".join(f.name for f in files[:8])
-        more = f"\n\u2026 and {len(files) - 8} more" if len(files) > 8 else ""
-        QMessageBox.information(
+        ranges, self._split_ranges = self._split_ranges, None
+        n = len(files)
+        show_files_saved(
             self,
-            "Split PDF",
-            f"Saved {len(files)} files in:\n{folder}\n\n{names}{more}\n\n"
-            "The open PDF has not changed.",
+            "Split complete",
+            f"{n} new PDF{'s' if n != 1 else ''} saved. The open PDF has not changed.",
+            files,
+            headings=[f"Part {i}" for i in range(1, n + 1)],
+            notes=[page_text(a, b) for a, b in ranges] if ranges else None,
         )
 
     def _pdf_to_images(self) -> None:
@@ -1330,10 +1363,20 @@ class Toolkit(QWidget):
 
     def _pdf_to_images_finished(self, result: Any) -> None:
         """Report the number of images created by the conversion engine."""
-        files = list(result or [])
+        files = [Path(f) for f in (result or [])]
         self.requestStatus.emit(f"Created {len(files)} image(s).")
         if not files:
-            self._show_warning("PDF to Images", "No images were created.")
+            self._show_warning("No images were made", "The PDF has no pages to save.")
+            return
+        n = len(files)
+        show_files_saved(
+            self,
+            "Images saved",
+            f"{n} image{'s' if n != 1 else ''} saved, one per page "
+            f"({self.convert_dpi.value()} DPI). The open PDF has not changed.",
+            files,
+            headings=[f"Page {i}" for i in range(1, n + 1)],
+        )
 
     def _rotate(self) -> None:
         """Request a rotate operation from Session."""
@@ -1383,15 +1426,20 @@ class Toolkit(QWidget):
 
         pages = list(self.selected_pages)
 
-        reply = QMessageBox.question(
+        n = len(pages)
+        choice = ask(
             self,
-            "Delete Pages",
-            (f"Delete {len(pages)} selected page{'' if len(pages) == 1 else 's'}?"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            f"Delete {n} page{'' if n == 1 else 's'}?",
+            f"The selected page{' is' if n == 1 else 's are'} removed from the "
+            f"document. You can bring {'it' if n == 1 else 'them'} back with Undo.",
+            [
+                Choice("cancel", "Cancel", "cancel"),
+                Choice("delete", "Delete", "danger"),
+            ],
+            kind="warning",
+            default="cancel",
         )
-
-        if reply != QMessageBox.StandardButton.Yes:
+        if choice != "delete":
             return
 
         self.session.apply(
@@ -1494,7 +1542,7 @@ class Toolkit(QWidget):
 
         # Keep the full result available without imposing a backend
         # result structure on the Session layer.
-        self._show_text_result("OCR Result", text)
+        self._show_text_result("Text found by OCR", text, ocr=True)
 
     def _export_text(self) -> None:
         """Run text extraction/export as a read-only operation."""
@@ -1524,7 +1572,7 @@ class Toolkit(QWidget):
 
         self.requestStatus.emit(f"Text extraction completed ({len(text)} characters).")
 
-        self._show_text_result("Extracted Text", text)
+        self._show_text_result("Text from this PDF", text)
 
     def _undo(self) -> None:
         """Undo the most recent modifying operation."""
@@ -1539,32 +1587,28 @@ class Toolkit(QWidget):
     # ------------------------------------------------------------------
 
     def _show_warning(self, title: str, message: str) -> None:
-        """Display a non-destructive warning."""
-        QMessageBox.warning(
-            self,
-            title,
-            message,
-        )
+        """Something the user should fix first (nothing went wrong)."""
+        show_message(self, "warning", title, message)
 
-    def _show_text_result(self, title: str, text: str) -> None:
-        """
-        Display text returned by a read-only operation.
+    def _show_error(self, title: str, message: str, details: str = "") -> None:
+        """A task failed. `details` (the raw error) is folded away."""
+        show_message(self, "error", title, message, details=details)
 
-        This deliberately uses a simple dialog so Toolkit remains
-        independent of Preview/MainWindow.
-        """
-
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle(title)
-        dialog.setIcon(QMessageBox.Icon.Information)
-        dialog.setText(text[:4000] if text else "(No text returned.)")
-
-        if len(text) > 4000:
-            dialog.setInformativeText(
-                "The result is longer than the preview shown here."
-            )
-
-        dialog.exec()
+    def _show_text_result(self, title: str, text: str, ocr: bool = False) -> None:
+        """Show text from Export Text or OCR, with Copy and Save buttons."""
+        if not text.strip():
+            if ocr:
+                message = "OCR could not find any text on these pages."
+            else:
+                message = (
+                    "This PDF has no text that can be selected. "
+                    "If it is a scanned document, try OCR instead."
+                )
+            show_message(self, "info", "No text found", message)
+            return
+        source = getattr(self.session, "source", None)
+        name = f"{Path(source).stem}.txt" if source else "text.txt"
+        show_text(self, title, text, suggested_name=name)
 
     # ------------------------------------------------------------------
     # Public helper
