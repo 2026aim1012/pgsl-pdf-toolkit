@@ -180,6 +180,7 @@ def friendly_error(raw: str) -> tuple[str, str]:
         "decoding content stream",
         "xmp metadata",
         "crop exceeds",
+        "failed to load page",  # PDFium, a page it cannot read (round 3 corpus)
     )
     if any(word in lower for word in damaged):
         return (

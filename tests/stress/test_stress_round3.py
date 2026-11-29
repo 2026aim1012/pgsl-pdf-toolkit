@@ -452,3 +452,19 @@ def test_closing_after_work_removes_the_working_copies(qapp, tmp_path, monkeypat
 
     assert not folder.exists()
     assert not session.busy
+
+
+# ── R3-11  a page PDFium cannot load showed its raw words ────────────────
+
+
+@pytest.mark.parametrize(
+    "raw", ["Failed to load page.", "PdfiumError: Failed to load page."]
+)
+def test_a_page_that_cannot_load_gets_the_damaged_file_message(raw):
+    """Pages-tree-refs.pdf (pdf.js corpus): Export Text and PDF -> Images
+    said "Can't do that: Failed to load page." """
+    from pdf_toolkit.gui.toolkit import friendly_error
+
+    title, message = friendly_error(raw)
+    assert title == "This PDF can\u2019t be read"
+    assert "damaged" in message
