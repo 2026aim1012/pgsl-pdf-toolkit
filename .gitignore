@@ -227,3 +227,9 @@ __marimo__/
 !src/pdf_toolkit/resources/lib/
 !src/pdf_toolkit/resources/lib/**
 
+
+# Installers made by packaging/ (never commit these; share them instead)
+PGSL-PDF-Toolkit-*.dmg
+PGSL-PDF-Toolkit-*.exe
+PGSL-PDF-Toolkit-*.zip
+PGSL-PDF-Toolkit-*.tar.gz
