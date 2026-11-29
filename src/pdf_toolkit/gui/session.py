@@ -93,6 +93,15 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
+def same_file(a: Path | str, b: Path | str) -> bool:
+    """True if both paths are the same file (also through a shortcut, or
+    with different letter case on Windows and macOS)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:  # one of them does not exist (yet)
+        return Path(a).resolve() == Path(b).resolve()
+
+
 def count_pages(path: Path) -> int:
     """Get total page count using pypdfium2."""
     with PDFIUM_LOCK:  # PDFium is not thread-safe, see core/pdfium_lock.py
@@ -245,6 +254,14 @@ class Session(QObject):
     def can_undo(self) -> bool:
         return len(self.undo_stack) > 0 and not self.busy
 
+    def is_open_file(self, path: Path | str) -> bool:
+        """True if `path` is the PDF that is open now."""
+        return (
+            self.has_document
+            and self.source is not None
+            and same_file(path, self.source)
+        )
+
     @property
     def file_info(self) -> str:
         """Formatted string for the status bar (e.g. 'Report.pdf · 1.50 MB')."""
@@ -311,11 +328,7 @@ class Session(QObject):
         # The same file again (e.g. double-clicked in the Explorer): keep it
         # as it is. Re-reading it from disk would silently throw away every
         # change made since it was opened, and the Undo history with it.
-        if (
-            self.has_document
-            and self.source is not None
-            and path.resolve() == self.source.resolve()
-        ):
+        if self.is_open_file(path):
             self.statusMessage.emit(f"{path.name} is already open")
             return True
 

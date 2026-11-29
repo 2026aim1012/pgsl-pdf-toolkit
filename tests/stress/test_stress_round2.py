@@ -211,3 +211,241 @@ def test_temp_copies_do_not_pile_up(qapp, tmp_path):
         assert list(session.temp_path.iterdir()) == []
     finally:
         session.cleanup()
+
+
+# ── Toolkit tests: the real panel, with file windows and pop-ups replaced ─
+
+
+@pytest.fixture
+def app_window(qapp, monkeypatch):
+    """The main window; pop-ups are recorded instead of shown."""
+    import pdf_toolkit.gui.toolkit as toolkit_module
+    from pdf_toolkit.gui.main_window import MainWindow
+
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        toolkit_module,
+        "show_message",
+        lambda _p, kind, title, *a, **k: shown.append((kind, title)),
+    )
+    monkeypatch.setattr(
+        toolkit_module, "show_text", lambda *a, **k: shown.append(("text", a[1]))
+    )
+    monkeypatch.setattr(
+        toolkit_module,
+        "show_files_saved",
+        lambda *a, **k: shown.append(("files", a[1])),
+    )
+    window = MainWindow(session=Session())
+    window.session.confirm_discard = None  # "discard" without asking
+    yield window, window.toolkit_panel, window.session, shown
+    window.session.cleanup()
+
+
+def answer_file_dialogs(monkeypatch, *, save=None, folder=None, open_many=None):
+    from PySide6.QtWidgets import QFileDialog
+
+    if save is not None:
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            staticmethod(lambda *a, **k: (str(save), "")),
+        )
+    if folder is not None:
+        monkeypatch.setattr(
+            QFileDialog,
+            "getExistingDirectory",
+            staticmethod(lambda *a, **k: str(folder)),
+        )
+    if open_many is not None:
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileNames",
+            staticmethod(lambda *a, **k: ([str(p) for p in open_many], "")),
+        )
+
+
+# ── R2-06  Merge replaced the open PDF but kept its name ─────────────────
+
+
+def test_merge_makes_a_new_file_and_leaves_the_open_pdf_alone(
+    qapp, app_window, tmp_path, monkeypatch
+):
+    _, toolkit, session, _ = app_window
+    main = F.plain(tmp_path, 2, "main.pdf")
+    extra = [F.plain(tmp_path, 3, "b.pdf"), F.plain(tmp_path, 4, "c.pdf")]
+    assert session.open(main)
+    session.set_picked_files(extra)
+    merged = tmp_path / "merged.pdf"
+    answer_file_dialogs(monkeypatch, save=merged)
+
+    toolkit._merge()
+    wait(qapp, session)
+
+    with pikepdf.open(merged) as pdf:
+        assert len(pdf.pages) == 7
+    with pikepdf.open(main) as pdf:
+        assert len(pdf.pages) == 2  # the open file was not touched
+    assert session.source == merged  # the new file is open now
+    assert session.save()  # and Save writes the merged file, not main.pdf
+    with pikepdf.open(main) as pdf:
+        assert len(pdf.pages) == 2
+
+
+def test_merge_needs_no_open_document(qapp, app_window, tmp_path):
+    _, toolkit, session, _ = app_window
+    session.set_picked_files(
+        [F.plain(tmp_path, 1, "a.pdf"), F.plain(tmp_path, 1, "b.pdf")]
+    )
+    assert toolkit.merge_button.isEnabled()
+
+
+def test_new_pdf_may_not_overwrite_the_open_pdf(
+    qapp, app_window, tmp_path, monkeypatch
+):
+    """Images -> PDF onto the open PDF replaced it on disk, while the app kept
+    showing the old one (and Save then undid the conversion)."""
+    _, toolkit, session, shown = app_window
+    doc = F.plain(tmp_path, 5, "open.pdf")
+    session.open(doc)
+    pictures = F.images(tmp_path)
+    answer_file_dialogs(monkeypatch, save=doc, open_many=[pictures["jpg"]])
+
+    toolkit._images_to_pdf()
+    wait(qapp, session)
+
+    assert ("warning", "Choose another name") in shown
+    with pikepdf.open(doc) as pdf:
+        assert len(pdf.pages) == 5
+
+
+# ── R2-07  PDF -> Images named every file temp_001_page001.png ───────────
+
+
+def test_pdf_to_images_uses_the_document_name_and_never_overwrites(
+    qapp, app_window, tmp_path, monkeypatch
+):
+    _, toolkit, session, _ = app_window
+    session.open(F.plain(tmp_path, 2, "report.pdf"))
+    out = tmp_path / "images"
+    answer_file_dialogs(monkeypatch, folder=out)
+    for _ in range(2):
+        toolkit._pdf_to_images()
+        wait(qapp, session)
+    names = sorted(p.name for p in out.iterdir())
+    assert names == [
+        "report_page001 (2).png",
+        "report_page001.png",
+        "report_page002 (2).png",
+        "report_page002.png",
+    ]
+
+
+# ── R2-08  the Toolkit's Images -> PDF ignored Cancel ────────────────────
+
+
+def test_toolkit_images_to_pdf_can_be_cancelled(
+    qapp, app_window, tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    _, toolkit, session, _ = app_window
+    statuses: list[str] = []
+    session.statusMessage.connect(statuses.append)
+    pictures = []
+    for i in range(30):
+        Image.new("RGBA", (400, 400), (i, 0, 0, 128)).save(p := tmp_path / f"p{i}.png")
+        pictures.append(p)
+    out = tmp_path / "pictures.pdf"
+    answer_file_dialogs(monkeypatch, save=out, open_many=pictures)
+
+    toolkit._images_to_pdf()
+    session.cancel()  # straight away
+    wait(qapp, session)
+
+    assert "Cancelled" in statuses
+    assert not out.exists()
+
+
+# ── R2-09  two pictures with the same name gave two copies of one ─────────
+
+
+def test_same_named_transparent_images_stay_different(tmp_path):
+    from PIL import Image
+
+    from pdf_toolkit.core.converter import images_to_pdf
+
+    for folder, colour in (("one", (255, 0, 0, 255)), ("two", (0, 0, 255, 255))):
+        (tmp_path / folder).mkdir()
+        Image.new("RGBA", (100, 100), colour).save(tmp_path / folder / "logo.png")
+    out = tmp_path / "logos.pdf"
+    images_to_pdf(
+        ops._NullReporter(),
+        [tmp_path / "one" / "logo.png", tmp_path / "two" / "logo.png"],
+        out,
+    )
+    doc = pdfium.PdfDocument(str(out))
+    try:
+        first, second = (
+            doc[i].render(scale=0.2).to_pil().getpixel((5, 5)) for i in range(2)
+        )
+    finally:
+        doc.close()
+    assert first[0] > 200 and second[2] > 200  # red page, then blue page
+
+
+# ── R2-10  "Selected pages" with nothing selected did nothing, silently ──
+
+
+def test_selected_pages_scope_without_a_selection_warns(qapp, app_window, tmp_path):
+    _, toolkit, session, shown = app_window
+    session.open(F.plain(tmp_path, 4))
+    session.set_selected_pages([])  # Ctrl + click took away the last selected page
+    toolkit.scope_combo.setCurrentIndex(toolkit.scope_combo.findData("selected"))
+    toolkit._rotate()
+    wait(qapp, session)
+    assert ("warning", "No pages selected") in shown
+    assert not session.modified and not session.undo_stack
+
+
+def test_watermark_has_its_own_visible_scope(qapp, app_window, tmp_path):
+    """The watermark (Stamp group) used the Page Scope box of the hidden
+    Pages group: set to "Current page" there, it marked one page only."""
+    _, toolkit, session, _ = app_window
+    session.open(F.plain(tmp_path, 3))
+    toolkit.scope_combo.setCurrentIndex(toolkit.scope_combo.findData("current"))
+    toolkit._show_category(3)  # Stamp
+    toolkit.watermark_text.setText("DRAFT")
+    assert toolkit.sections[3].isAncestorOf(toolkit.watermark_scope)
+    toolkit._watermark()
+    wait(qapp, session)
+    with pikepdf.open(session.current) as pdf:
+        marked = [bool(p.obj.Resources.get("/XObject")) for p in pdf.pages]
+    assert marked == [True, True, True]
+
+
+# ── R2-11  "No text found" never appeared ────────────────────────────────
+
+
+def test_export_text_of_a_scan_says_no_text_found(qapp, app_window):
+    _, toolkit, session, shown = app_window
+    session.open(F.FIXTURES / "scanned.pdf")
+    toolkit._export_text()
+    wait(qapp, session)
+    assert shown == [("info", "No text found")]
+
+
+# ── R2-12  long names: Split and PDF -> Images failed ───────────────────
+
+
+def test_split_and_images_shorten_names_that_would_be_too_long(tmp_path):
+    from pdf_toolkit.core import page_ops
+
+    stem = "र" * 82  # the PDF itself (82 letters + .pdf) is a valid name
+    src = F.plain(tmp_path, 3, stem + ".pdf")
+    parts = page_ops.split_pdf(
+        None, src_path=src, out_dir=tmp_path / "parts", starts=[2], stem=stem
+    )
+    images = ops.pdf_to_images(None, src, tmp_path / "images", dpi=36, stem=stem)
+    for path in (*parts, *images):
+        assert path.is_file() and len(path.name.encode()) <= 255

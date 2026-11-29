@@ -30,7 +30,9 @@ by session.py.
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
@@ -142,6 +144,31 @@ def friendly_error(raw: str) -> tuple[str, str]:
         "Something went wrong",
         "The task could not be completed. Please check the file and try again.",
     )
+
+
+def _is_page_heading(line: str) -> bool:
+    """True for the "--- Page 3 ---" lines Export Text and OCR put in."""
+    return line.startswith("--- Page ") and line.endswith(" ---")
+
+
+def merge_into_new_file(
+    reporter: Any, *, merge: Operation, files: list[Path], out_path: Path
+) -> Path:
+    """Background job of Merge: join `files` into a hidden file next to
+    `out_path`, then put it in place. A file already there is replaced only
+    once the merge has worked (it may even be one of the files merged)."""
+    out_path = Path(out_path)
+    handle, temp_name = tempfile.mkstemp(
+        prefix=".pgsl-", suffix=".pdf", dir=out_path.parent
+    )
+    os.close(handle)
+    part = Path(temp_name)
+    try:
+        merge(None, part, reporter, files=files)
+        os.replace(part, out_path)
+    finally:
+        part.unlink(missing_ok=True)
+    return out_path
 
 
 class Toolkit(QWidget):
@@ -257,6 +284,7 @@ class Toolkit(QWidget):
         self.insert_at.setAccessibleName("Page number to insert at")
         self.number_start.setAccessibleName("First page number to print")
         self.number_start_page.setAccessibleName("Document page where numbering starts")
+        self.watermark_scope.setAccessibleName("Pages to watermark")
         self.watermark_opacity.setAccessibleName("Watermark opacity percentage")
         self.watermark_rotation.setAccessibleName("Watermark rotation in degrees")
 
@@ -288,6 +316,7 @@ class Toolkit(QWidget):
             self.pdf_to_images_button,
             self.convert_dpi,
             self.watermark_text,
+            self.watermark_scope,
             self.watermark_opacity,
             self.watermark_rotation,
             self.watermark_button,
@@ -473,11 +502,11 @@ class Toolkit(QWidget):
         merge_layout = QVBoxLayout(merge_group)
 
         self.merge_info_label = QLabel(
-            "Select files in Explorer for a batch operation."
+            "Tick two or more PDFs in the Explorer to join them into a new PDF."
         )
         self.merge_info_label.setWordWrap(True)
 
-        self.merge_button = QPushButton("Merge Picked PDFs")
+        self.merge_button = QPushButton("Merge Ticked PDFs\u2026")
         self.merge_button.clicked.connect(self._merge)
 
         merge_layout.addWidget(self.merge_info_label)
@@ -652,6 +681,15 @@ class Toolkit(QWidget):
 
         watermark_options = QFormLayout()
 
+        # Its own "Apply to", visible next to the watermark. It used the
+        # Page Scope box of the Pages group, which is hidden while the
+        # Stamp group is shown, so it could silently mark only one page.
+        self.watermark_scope = QComboBox()
+        self.watermark_scope.addItem("Entire document", "all")
+        self.watermark_scope.addItem("Current page", "current")
+        self.watermark_scope.addItem("Selected pages", "selected")
+        watermark_options.addRow("Apply to:", self.watermark_scope)
+
         self.watermark_opacity = QSpinBox()
         self.watermark_opacity.setRange(1, 100)
         self.watermark_opacity.setValue(30)
@@ -758,6 +796,10 @@ class Toolkit(QWidget):
             "Choose the numeral style used for page numbers."
         )
         self.watermark_text.setToolTip("Enter the text to place over the PDF pages.")
+        self.watermark_scope.setToolTip(
+            "Choose which pages get the watermark: all of them, the page shown, "
+            "or the pages selected in the preview."
+        )
         self.watermark_opacity.setToolTip("Choose how visible the watermark will be.")
         self.watermark_rotation.setToolTip("Choose the angle of the watermark.")
 
@@ -883,14 +925,17 @@ class Toolkit(QWidget):
 
         if count == 0:
             self.merge_info_label.setText(
-                "No PDFs selected in Explorer. Select at least 2 PDFs to merge."
+                "No PDFs ticked in the Explorer. Tick at least 2 PDFs to merge."
             )
         elif count == 1:
             self.merge_info_label.setText(
-                "1 PDF selected. Select at least 2 PDFs to merge."
+                "1 PDF ticked. Tick at least 2 PDFs to merge."
             )
         else:
-            self.merge_info_label.setText(f"{count} PDFs selected for merging.")
+            self.merge_info_label.setText(
+                f"{count} PDFs ticked. Merge makes a new PDF; the open one "
+                "is not changed."
+            )
 
         self._refresh_ui()
 
@@ -917,6 +962,7 @@ class Toolkit(QWidget):
 
         # General document operations.
         self.scope_combo.setEnabled(has_document and not busy)
+        self.watermark_scope.setEnabled(has_document and not busy)
 
         self.rotate_button.setEnabled(
             has_document and not busy and self._has_operation("rotate")
@@ -948,11 +994,9 @@ class Toolkit(QWidget):
             has_document and not busy and self._has_operation("export_text")
         )
 
+        # Merge makes a new file, so no document has to be open
         self.merge_button.setEnabled(
-            has_document
-            and not busy
-            and has_merge_files
-            and self._has_operation("merge")
+            not busy and has_merge_files and self._has_operation("merge")
         )
 
         self.compress_button.setEnabled(
@@ -1013,9 +1057,9 @@ class Toolkit(QWidget):
                 "Select pages in the preview first, or this tool is not available.",
             ),
             self.merge_button: (
-                "Merge the PDFs selected in Explorer.",
-                has_merge_files and has_document and self._has_operation("merge"),
-                "Open a PDF and select at least two PDFs in Explorer; this tool must also be available.",
+                "Join the PDFs ticked in the Explorer into a new PDF.",
+                has_merge_files and self._has_operation("merge"),
+                "Tick at least two PDFs in the Explorer first.",
             ),
             self.compress_button: (
                 "Reduce the size of the open PDF.",
@@ -1111,14 +1155,15 @@ class Toolkit(QWidget):
     # Scope handling
     # ------------------------------------------------------------------
 
-    def _scope_options(self) -> dict[str, Any]:
+    def _scope_options(self, combo: QComboBox | None = None) -> dict[str, Any]:
         """
         Build the common page-scope options passed to core operations.
 
         The exact interpretation of these options belongs to core/.
+        `combo` is the "Apply to" box to read (the Page Scope one by default).
         """
 
-        scope = self.scope_combo.currentData()
+        scope = (combo or self.scope_combo).currentData()
 
         if scope == "current":
             return {
@@ -1136,6 +1181,57 @@ class Toolkit(QWidget):
             "scope": "all",
             "pages": list(range(self.page_count)),
         }
+
+    def _scope_or_warn(self, combo: QComboBox) -> dict[str, Any] | None:
+        """The scope options, or None (after saying why) when "Selected
+        pages" is chosen but no page is selected. Before, the tool then ran
+        on no page at all, yet the PDF was marked as changed."""
+        options = self._scope_options(combo)
+        if options["scope"] == "selected" and not options["pages"]:
+            self._show_warning(
+                "No pages selected",
+                "Select pages in the preview first (click a thumbnail, "
+                "Ctrl + click for more), or choose \u201cEntire document\u201d.",
+            )
+            return None
+        return options
+
+    def _start_folder(self) -> Path:
+        """Where file windows open: the Explorer's folder, else the open
+        PDF's folder, else the home folder. (An empty start folder made them
+        open in the app's own folder.)"""
+        folder = getattr(self.session, "folder", None)
+        if folder and Path(folder).is_dir():
+            return Path(folder)
+        source = getattr(self.session, "source", None)
+        if source and Path(source).parent.is_dir():
+            return Path(source).parent
+        return Path.home()
+
+    def _ask_new_pdf_path(self, title: str, default_name: str) -> Path | None:
+        """Ask where to save a new PDF (None = cancelled). The PDF that is
+        open now is refused: it would be overwritten on disk while the app
+        kept showing the old one, and a later Save would undo it."""
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            str(self._start_folder() / default_name),
+            "PDF files (*.pdf)",
+        )
+        if not chosen:
+            return None
+        path = Path(chosen)
+        if path.suffix.lower() != ".pdf":
+            path = path.with_suffix(".pdf")
+        is_open = getattr(self.session, "is_open_file", None)
+        if callable(is_open) and is_open(path):
+            self._show_warning(
+                "Choose another name",
+                f"\u201c{path.name}\u201d is the PDF that is open now. "
+                "Choose another name for the new PDF.",
+            )
+            return None
+        return path
 
     # ------------------------------------------------------------------
     # Operations
@@ -1171,7 +1267,7 @@ class Toolkit(QWidget):
     def _choose_insert_pdf(self) -> None:
         """Choose the PDF whose pages should be inserted."""
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose PDF to insert", "", "PDF files (*.pdf)"
+            self, "Choose PDF to insert", str(self._start_folder()), "PDF files (*.pdf)"
         )
         if not path:
             return
@@ -1235,19 +1331,14 @@ class Toolkit(QWidget):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Choose images to convert",
-            "",
+            str(self._start_folder()),
             "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)",
         )
         if not paths:
             return
-        output, _ = QFileDialog.getSaveFileName(
-            self, "Save converted PDF", "images.pdf", "PDF files (*.pdf)"
-        )
-        if not output:
+        out_path = self._ask_new_pdf_path("Save converted PDF", "images.pdf")
+        if out_path is None:
             return
-        out_path = Path(output)
-        if out_path.suffix.lower() != ".pdf":
-            out_path = out_path.with_suffix(".pdf")
         self.session.run(
             operation,
             on_done=lambda result: self._images_to_pdf_finished(result, out_path),
@@ -1306,7 +1397,7 @@ class Toolkit(QWidget):
         if not callable(operation) or not points or not self.session.has_document:
             return
         out_dir = QFileDialog.getExistingDirectory(
-            self, "Choose a folder for the split files"
+            self, "Choose a folder for the split files", str(self._start_folder())
         )
         if not out_dir:
             return
@@ -1349,10 +1440,14 @@ class Toolkit(QWidget):
         if not callable(operation) or not self.session.current:
             return
         out_dir = QFileDialog.getExistingDirectory(
-            self, "Choose output folder for images"
+            self, "Choose output folder for images", str(self._start_folder())
         )
         if not out_dir:
             return
+        # Name the images after the document (report_page001.png). It used
+        # the hidden working copy, so every export was called
+        # temp_001_page001.png and overwrote the images of other documents.
+        source = getattr(self.session, "source", None)
         self.session.run(
             operation,
             on_done=self._pdf_to_images_finished,
@@ -1360,6 +1455,7 @@ class Toolkit(QWidget):
             pdf=self.session.current,
             out_dir=Path(out_dir),
             dpi=self.convert_dpi.value(),
+            stem=Path(source).stem if source else "document",
         )
 
     def _pdf_to_images_finished(self, result: Any) -> None:
@@ -1388,7 +1484,9 @@ class Toolkit(QWidget):
             return
 
         angle = int(self.rotate_angle.currentData())
-        options = self._scope_options()
+        options = self._scope_or_warn(self.scope_combo)
+        if options is None:
+            return
         options["angle"] = angle
 
         self.session.apply(
@@ -1450,33 +1548,43 @@ class Toolkit(QWidget):
         )
 
     def _merge(self) -> None:
-        """Merge files selected by Explorer."""
+        """Join the PDFs ticked in the Explorer into a NEW file, then open it.
+
+        It used to replace the open document with the merged files but keep
+        its name, so Save overwrote that file with different content.
+        """
 
         operation = self.operations.get("merge")
 
         if not callable(operation):
             return
 
-        if not self.session.has_document:
-            self._show_warning(
-                "Merge PDFs",
-                "Open a PDF document before merging files.",
-            )
-            return
-
         files = [p for p in self.picked_files if p.suffix.lower() == ".pdf"]
         if len(files) < 2:
             self._show_warning(
                 "Merge PDFs",
-                "Select at least two PDF files in Explorer.",
+                "Tick at least two PDF files in the Explorer.",
             )
             return
 
-        self.session.apply(
-            operation,
+        out_path = self._ask_new_pdf_path("Save merged PDF as", "merged.pdf")
+        if out_path is None:
+            return
+        self.session.run(
+            merge_into_new_file,
+            on_done=self._new_pdf_finished,
             description=f"Merging {len(files)} PDF files...",
+            merge=operation,
             files=files,
+            out_path=out_path,
         )
+
+    def _new_pdf_finished(self, result: Any) -> None:
+        """A tool made a new PDF: say so and open it (the open document
+        asks to be saved first if it has changes)."""
+        path = Path(result)
+        self.requestStatus.emit(f"Created {path.name}")
+        self.session.open(path)
 
     def _watermark(self) -> None:
         """Apply a text watermark."""
@@ -1495,7 +1603,9 @@ class Toolkit(QWidget):
             )
             return
 
-        options = self._scope_options()
+        options = self._scope_or_warn(self.watermark_scope)
+        if options is None:
+            return
 
         options.update(
             {
@@ -1597,7 +1707,11 @@ class Toolkit(QWidget):
 
     def _show_text_result(self, title: str, text: str, ocr: bool = False) -> None:
         """Show text from Export Text or OCR, with Copy and Save buttons."""
-        if not text.strip():
+        # The engines put a "--- Page N ---" line before every page, so the
+        # text was never empty and "No text found" never appeared: a scanned
+        # PDF showed a window full of page headings. Look past them.
+        words = [line for line in text.splitlines() if not _is_page_heading(line)]
+        if not "".join(words).strip():
             if ocr:
                 message = "OCR could not find any text on these pages."
             else:
@@ -1609,7 +1723,7 @@ class Toolkit(QWidget):
             return
         source = getattr(self.session, "source", None)
         name = f"{Path(source).stem}.txt" if source else "text.txt"
-        show_text(self, title, text, suggested_name=name)
+        show_text(self, title, text, suggested_name=str(self._start_folder() / name))
 
     # ------------------------------------------------------------------
     # Public helper

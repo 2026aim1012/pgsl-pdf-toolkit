@@ -231,10 +231,24 @@ def split_ranges(page_count: int, starts: Sequence[int]) -> list[tuple[int, int]
 def _part_name(stem: str, number: int, first: int, last: int) -> str:
     """File name for one part, e.g. report_part2_pages4-8.pdf."""
     pages = f"page{first}" if first == last else f"pages{first}-{last}"
-    return f"{stem}_part{number}_{pages}.pdf"
+    return fit_file_name(stem, f"_part{number}_{pages}.pdf")
 
 
-def _free_path(path: Path) -> Path:
+# File names may be at most 255 bytes on Linux and macOS (255 UTF-16 letters
+# on Windows, which is never more). Keep some room for " (12)" from free_path.
+_NAME_LIMIT = 240
+
+
+def fit_file_name(stem: str, tail: str) -> str:
+    """stem + tail, shortening the stem if needed so the name is allowed on
+    every system. A PDF called with ~80 Hindi letters is fine, but adding
+    "_part1_pages1-3.pdf" made a name too long, and Split failed."""
+    while stem and len((stem + tail).encode("utf-8")) > _NAME_LIMIT:
+        stem = stem[:-1]
+    return (stem.rstrip() or "document") + tail
+
+
+def free_path(path: Path) -> Path:
     """`path`, or `name (2).pdf`, `name (3).pdf`... if it already exists,
     so splitting twice never overwrites earlier files."""
     if not path.exists():
@@ -282,7 +296,7 @@ def split_pdf(
         for number, (first, last) in enumerate(ranges, start=1):
             part = pikepdf.new()
             copy_pages(part, pdf, range(first - 1, last))
-            target = _free_path(folder / _part_name(name, number, first, last))
+            target = free_path(folder / _part_name(name, number, first, last))
             part.save(target)
             written.append(target)
             _report(reporter, number, len(ranges))

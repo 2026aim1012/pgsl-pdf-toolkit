@@ -8,6 +8,7 @@ import img2pdf
 import pypdfium2 as pdfium
 from PIL import Image
 
+from pdf_toolkit.core.page_ops import fit_file_name, free_path
 from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK, render_to_pil
 
 
@@ -15,17 +16,22 @@ def _progress(reporter, done, total, msg=""):
     reporter(done, total, msg)
 
 
-def _flatten(path, tmpdir):
-    """PNGs with transparency make img2pdf fail; flatten them onto white."""
-    img = Image.open(path)
-    if img.mode in ("RGBA", "LA", "P"):
+def _flatten(path, tmpdir, index=0):
+    """PNGs with transparency make img2pdf fail; flatten them onto white.
+
+    The flattened copy is named after the image's place in the list: named
+    after the image alone, two images called logo.png (from two folders)
+    overwrote each other, and both pages showed the second one.
+    """
+    with Image.open(path) as img:  # closes the file (it was left open)
+        if img.mode not in ("RGBA", "LA", "P"):
+            return str(path)
         img = img.convert("RGBA")
-        bg = Image.new("RGB", img.size, "white")
-        bg.paste(img, mask=img.split()[-1])
-        out = Path(tmpdir) / (Path(path).stem + "_flat.jpg")
-        bg.save(out, quality=95)
-        return str(out)
-    return str(path)
+    bg = Image.new("RGB", img.size, "white")
+    bg.paste(img, mask=img.split()[-1])
+    out = Path(tmpdir) / f"{index:05d}_flat.jpg"
+    bg.save(out, quality=95)
+    return str(out)
 
 
 # PDF pages must be between 3 and 14400 points on each side.
@@ -55,13 +61,19 @@ def images_to_pdf(reporter, images, out_path) -> Path:
     if not images:
         raise ValueError("No images selected")
     out_path = Path(out_path)
-    part = out_path.with_suffix(".pdf.part")
+    # A hidden file with a short name of its own: "<name>.pdf.part" was too
+    # long for a name near the 255-byte limit.
+    handle, temp_name = tempfile.mkstemp(
+        prefix=".pgsl-", suffix=".pdf.part", dir=out_path.parent
+    )
+    os.close(handle)
+    part = Path(temp_name)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             files = []
             for i, p in enumerate(images):
                 _progress(reporter, i, len(images), f"Reading {p.name}")
-                files.append(_flatten(p, tmp))
+                files.append(_flatten(p, tmp, i))
             reporter.set_message("Writing PDF…")
             part.write_bytes(img2pdf.convert(files, layout_fun=_page_size))
             reporter.check_cancelled()
@@ -77,9 +89,16 @@ def images_to_pdf(reporter, images, out_path) -> Path:
 MAX_IMAGE_SIDE_PX = 9_000
 
 
-def pdf_to_images(reporter, pdf, out_dir, dpi=150) -> list[Path]:
+def pdf_to_images(reporter, pdf, out_dir, dpi=150, stem=None) -> list[Path]:
+    """Save every page of `pdf` as a PNG in `out_dir`: <stem>_page001.png...
+
+    stem: first part of the names (the document's name; the app passes it,
+    because `pdf` is a working copy with a meaningless name). Existing files
+    are never overwritten: "report_page001 (2).png" is used instead.
+    """
     pdf, out_dir = Path(pdf), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    name = stem or pdf.stem
     # PDFium is used one page at a time under the lock, so the preview can
     # still draw pages in between (see core/pdfium_lock.py).
     with PDFIUM_LOCK:
@@ -87,6 +106,7 @@ def pdf_to_images(reporter, pdf, out_dir, dpi=150) -> list[Path]:
         total = len(doc)
     try:
         results = []
+        digits = max(3, len(str(total)))  # page0999 sorts before page1000
         for i in range(total):
             _progress(reporter, i, total, f"Saving page {i + 1}/{total}")
             with PDFIUM_LOCK:
@@ -101,7 +121,9 @@ def pdf_to_images(reporter, pdf, out_dir, dpi=150) -> list[Path]:
                     img = render_to_pil(page, scale)
                 finally:
                     page.close()
-            out = out_dir / f"{pdf.stem}_page{i + 1:03d}.png"
+            out = free_path(
+                out_dir / fit_file_name(name, f"_page{i + 1:0{digits}d}.png")
+            )
             img.save(out)
             results.append(out)
         return results

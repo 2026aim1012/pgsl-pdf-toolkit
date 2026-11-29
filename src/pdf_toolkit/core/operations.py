@@ -59,6 +59,11 @@ def _check_cancelled(reporter: Reporter | None) -> None:
             raise Cancelled("Operation cancelled by user")
 
 
+def _is_reporter(obj: Any) -> bool:
+    """True for the Session's progress reporter (it can also be cancelled)."""
+    return callable(obj) and callable(getattr(obj, "check_cancelled", None))
+
+
 class _NullReporter:
     """Safe no-op reporter passed to core converter functions when reporter is None."""
 
@@ -506,7 +511,12 @@ def images_to_pdf(
         actual_reporter = reporter or kwargs.get("reporter")
     else:
         actual_out = out or kwargs.get("out") or kwargs.get("out_path")
-        actual_reporter = reporter or kwargs.get("reporter")
+        # Session.run(op, images=..., out_path=...) calls op(reporter, ...),
+        # so the reporter arrives as `src`. It was dropped here, so the
+        # Toolkit's Images -> PDF showed no progress and ignored Cancel.
+        actual_reporter = (
+            reporter or kwargs.get("reporter") or (src if _is_reporter(src) else None)
+        )
         actual_images = images or files or kwargs.get("picked_files")
 
     if actual_out is None:
@@ -630,7 +640,9 @@ def pdf_to_images(
     target_dpi = dpi if dpi is not None else kwargs.get("dpi", 150)
     rep = reporter if reporter is not None else _NullReporter()
 
-    return _converter_pdf_to_images(rep, target_pdf, target_out_dir, dpi=target_dpi)
+    return _converter_pdf_to_images(
+        rep, target_pdf, target_out_dir, dpi=target_dpi, stem=kwargs.get("stem")
+    )
 
 
 # ── Registration Helper ──────────────────────────────────────────────
