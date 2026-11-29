@@ -28,9 +28,8 @@ first: `cc1b5ac`) · Version: 0.3.1 · Earlier rounds: [round 1](STRESS_TEST.md)
 - **New: a device capacity benchmark** that runs the built app and reports the largest
   workload of each kind this computer finishes reliably. Run here in WSL (quick and
   full) and on Windows itself (quick).
-- **Tests:** Linux 457 passed, 1 skipped (398 passed, 1 skipped right after the merge);
-  57 s, measured while the benchmark ran; `ruff check` and `ruff format --check`
-  clean. The wheel tests also on WSLg's
+- **Tests:** Linux 459 passed, 1 skipped (398 passed, 1 skipped right after the merge),
+  about 51 s; `ruff check` and `ruff format --check` clean. The wheel tests also on WSLg's
   real X11 (35 passed) and Wayland (34 passed, 1 skipped) platforms. The whole suite ran
   on native Windows 11 for the first time: 3 Windows-only failures found and fixed, now
   456 passed, 4 skipped (POSIX permissions, symbolic links without admin rights).
@@ -190,6 +189,13 @@ most 14 ms), drawing the thumbnails that scroll into view at most 23 ms. With PD
 Images of 100 pages running in the background and a page turn every 30 ms, the longest
 time the window could not react was 42 ms (no freeze over 100 ms). The PDFium lock
 (round 2) makes a page turn wait for at most one page of the background task.
+
+**Memory over time.** 120 rounds of Rotate + Watermark + two Undos in one session
+(60 pages): the memory floor stayed at 82-84 MB from start to end, so nothing leaks.
+Single readings sometimes jumped by about 56 MB (the size of the watermark picture)
+and came back down later: the memory allocator keeps a large freed block for a while.
+The round-3 memory test compares the floors, not single readings (a first version
+compared single readings and failed once in four full runs).
 
 **Several app processes at once** (the app runs one task at a time per window):
 
