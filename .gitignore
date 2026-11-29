@@ -233,3 +233,6 @@ PGSL-PDF-Toolkit-*.dmg
 PGSL-PDF-Toolkit-*.exe
 PGSL-PDF-Toolkit-*.zip
 PGSL-PDF-Toolkit-*.tar.gz
+
+# Device capacity benchmark results (scripts/device_capacity.py)
+capacity-results/

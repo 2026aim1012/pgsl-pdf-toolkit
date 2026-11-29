@@ -23,7 +23,9 @@ from pdf_toolkit.gui.session import Session
 from pdf_toolkit.gui.widgets.dialogs import Choice, MessageDialog
 
 PDF_EXT = {".pdf"}
-IMG_EXT = {".png", ".jpg", ".jpeg"}
+# The same image types as the Toolkit's Images -> PDF window accepts (the
+# Explorer used to hide .bmp, .tif and .webp files that the Toolkit takes).
+IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 KIND_ROLE = Qt.ItemDataRole.UserRole + 1  # "dir" | "pdf" | "img"
@@ -209,8 +211,11 @@ class ExplorerPanel(QFrame):
         QWidget.setTabOrder(self.list, self.order_btn)
         QWidget.setTabOrder(self.order_btn, self.img_pdf_btn)
 
+        # Merge and Images -> PDF use the TICKED files. The hint used to say
+        # "Ctrl + click to select several files", which only highlights them.
         hint = QLabel(
-            "Arrows move, Space ticks, Enter opens. Ctrl + click to select several files."
+            "Arrows move, Space ticks, Enter opens. Tick files to merge them "
+            "or to make one PDF from images."
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -234,11 +239,11 @@ class ExplorerPanel(QFrame):
     # Session callbacks
 
     def _on_folder_changed(self, folder) -> None:
-        self.path_label.setFullText(
-            self.setAccessibleDescription(
-                folder.as_posix() if folder else "No folder opened"
-            )
-        )
+        # (It passed the result of setAccessibleDescription(), which is
+        # None, so the label under "Open folder..." always stayed empty.)
+        text = str(folder) if folder else "No folder opened"
+        self.path_label.setFullText(text)
+        self.path_label.setAccessibleDescription(text)
         self._populate(folder)
 
     def _on_busy_changed(self, busy: bool) -> None:
@@ -304,6 +309,13 @@ class ExplorerPanel(QFrame):
         out_path = Path(chosen)
         if out_path.suffix.lower() != ".pdf":
             out_path = out_path.with_suffix(".pdf")
+        if self.session.is_open_file(out_path):
+            # It would be replaced on disk while the app shows the old one
+            self.session.errorMessage.emit(
+                f"{out_path.name} is the PDF that is open now. "
+                "Choose another name for the new PDF."
+            )
+            return
 
         self.session.run(
             images_to_pdf,
@@ -338,8 +350,19 @@ class ExplorerPanel(QFrame):
                 "Images can't be previewed. Tick them and use Images → PDF."
             )
 
-    def _on_item_changed(self, _item: QListWidgetItem) -> None:
+    def _on_item_changed(self, item: QListWidgetItem | None) -> None:
         # Keep already-picked files in their current order; new ticks go at the end.
+        if item is not None:
+            # One file was ticked or unticked: update just that one (looking
+            # at every file of a big folder made each tick slow)
+            if item.data(KIND_ROLE) not in ("pdf", "img"):
+                return
+            path = Path(item.data(PATH_ROLE))
+            picked = [p for p in self.session.picked_files if p != path]
+            if item.checkState() == Qt.CheckState.Checked:
+                picked.append(path)
+            self.session.set_picked_files(picked)
+            return
         ticked = []
         for i in range(self.list.count()):
             it = self.list.item(i)
@@ -348,8 +371,10 @@ class ExplorerPanel(QFrame):
                 and it.checkState() == Qt.CheckState.Checked
             ):
                 ticked.append(Path(it.data(PATH_ROLE)))
-        kept = [p for p in self.session.picked_files if p in ticked]
-        added = [p for p in ticked if p not in kept]
+        ticked_set = set(ticked)
+        kept = [p for p in self.session.picked_files if p in ticked_set]
+        kept_set = set(kept)
+        added = [p for p in ticked if p not in kept_set]
         self.session.set_picked_files(kept + added)
 
     def _on_context_menu(self, pos) -> None:
@@ -374,11 +399,22 @@ class ExplorerPanel(QFrame):
                 if item.checkState() == Qt.CheckState.Checked
                 else Qt.CheckState.Checked
             )
-            for it in self.list.selectedItems():
-                if it.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                    it.setCheckState(new_state)
+            self.tick_selected(new_state)
         elif chosen is act_refresh:
             self._populate(self.session.folder)
+
+    def tick_selected(self, state: Qt.CheckState) -> None:
+        """Tick (or untick) every selected file, then update the picked files
+        once. Each tick used to update them on its own, looking at the whole
+        list each time: "tick all" in a folder of 20,000 files took minutes."""
+        self.list.blockSignals(True)
+        try:
+            for it in self.list.selectedItems():
+                if it.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    it.setCheckState(state)
+        finally:
+            self.list.blockSignals(False)
+        self._on_item_changed(None)
 
     # Population
 

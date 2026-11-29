@@ -1,4 +1,4 @@
-# pgsl-pdf-toolkit# PGSL PDF Toolkit
+# PGSL PDF Toolkit
 
 An offline desktop app for everyday PDF work: merge, reorder, rotate,
 compress, convert, number and watermark PDFs, without uploading anything to
@@ -11,11 +11,11 @@ Built by Piyush, Chiranton, Johan and Harsh for the PGSL course at IIT Ropar.
 | Area | Tools |
 | --- | --- |
 | Pages | Rotate, delete, reverse, reorder (drag or keyboard), insert pages from another PDF |
-| Files | Merge several PDFs in a chosen order; split one PDF into several files at chosen pages |
+| Files | Merge several PDFs, in a chosen order, into a new PDF; split one PDF into several files at chosen pages |
 | Size | Compress with a quality slider; shows the size before and after |
-| Convert | Images (JPG, PNG) to PDF, PDF pages to images |
-| Stamp | Page numbers in Latin or Devanagari numerals, text watermark |
-| Text | Export text, OCR for scanned pages |
+| Convert | Images (JPG, PNG, BMP, TIFF, WebP) to PDF, PDF pages to images |
+| Stamp | Page numbers in Latin or Devanagari numerals, text watermark (English, Hindi or Punjabi) |
+| Text | Export text; OCR for scanned pages in English (it cannot read Hindi or Punjabi yet) |
 | Safety | Undo, and your original file is never changed until you Save |
 
 ## Install
@@ -52,6 +52,9 @@ No permission to install? Use `...-Windows-Portable.zip`: unzip it and run
 
 ### Linux
 
+Needs 64-bit Linux with glibc 2.35 or newer: Ubuntu 22.04 or newer, Linux
+Mint 21 or newer (check with `ldd --version`).
+
 1. Download `PGSL-PDF-Toolkit-<version>-Linux.tar.gz`.
 2. Unpack it and start the app:
 
@@ -64,7 +67,9 @@ No permission to install? Use `...-Windows-Portable.zip`: unzip it and run
 
 The window has three parts:
 
-- **Explorer** (left): click **Open folder…**, then click a PDF to open it.
+- **Explorer** (left): click **Open folder…**, then double-click a PDF (or
+  select it and press Enter) to open it. Tick files (click the box or press
+  Space) to merge them or to make one PDF from images.
 - **Preview** (middle): the open page, with all pages as small pictures
   underneath. Drag a picture to move that page.
 - **PDF Toolkit** (right): five big buttons choose a group of tools
@@ -88,6 +93,7 @@ On a Mac, use **⌘ Cmd** wherever this says Ctrl.
 | Ctrl+Z | Undo |
 | Ctrl+S / Ctrl+Shift+S | Save / Save As |
 | Esc | Cancel a running task |
+| Ctrl+W / Ctrl+Q | Close the document / quit |
 | F8 / F9 | Show or hide the Explorer / Toolkit |
 | Ctrl+D | Switch between light and dark mode |
 | F1 | Show all keyboard shortcuts |

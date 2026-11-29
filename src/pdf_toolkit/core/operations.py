@@ -33,6 +33,7 @@ from pdf_toolkit.core.page_ops import (
     reorder_pages,
     split_pdf,
 )
+from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK, render_to_pil
 
 if TYPE_CHECKING:
     from pdf_toolkit.core.registry import OperationsRegistry
@@ -56,6 +57,11 @@ def _check_cancelled(reporter: Reporter | None) -> None:
             from pdf_toolkit.gui.session import Cancelled
 
             raise Cancelled("Operation cancelled by user")
+
+
+def _is_reporter(obj: Any) -> bool:
+    """True for the Session's progress reporter (it can also be cancelled)."""
+    return callable(obj) and callable(getattr(obj, "check_cancelled", None))
 
 
 class _NullReporter:
@@ -87,6 +93,10 @@ def rotate_pages(
     out_path = Path(out)
     if not src_path.is_file():
         raise FileNotFoundError(f"Source file not found: {src_path}")
+    if int(angle) % 90:
+        # A PDF page can only be turned in quarter turns; 45 wrote an
+        # invalid /Rotate value that viewers ignore or reject.
+        raise ValueError("Pages can only be turned by 90, 180 or 270 degrees.")
 
     _report(reporter, 0, 100, f"Rotating pages by {angle}°...")
     _check_cancelled(reporter)
@@ -152,7 +162,12 @@ def delete_pages(
     _check_cancelled(reporter)
 
     with pikepdf.open(src_path) as pdf:
-        if len(target_pages) >= len(pdf.pages):
+        # Count only pages that exist: [0, 1, 99] on a 3-page PDF was
+        # refused as "all pages", although it deletes two.
+        existing = [i for i in target_pages if 0 <= i < len(pdf.pages)]
+        if not existing:
+            raise ValueError("No pages specified for deletion.")
+        if len(existing) >= len(pdf.pages):
             raise ValueError("Cannot delete all pages from the document.")
 
         for idx in sorted(target_pages, reverse=True):
@@ -241,6 +256,14 @@ def _has_devanagari(text: str) -> bool:
 def _has_gurmukhi(text: str) -> bool:
     """True if the text contains Punjabi (Gurmukhi) letters."""
     return any("\u0a00" <= ch <= "\u0a7f" for ch in text)
+
+
+# Longest watermark text. Up to 500 letters the picture needs ~20 MB, but then
+# it grows with the square of the length: 2000 letters needed 600 MB, 3000
+# letters 1.6 GB and 4500 more than 2 GB, enough to crash the app on a normal
+# laptop when a paragraph was pasted. (Long text is cut off at the page edges
+# anyway.)
+MAX_WATERMARK_CHARS = 500
 
 
 def clean_watermark_text(text: str) -> str:
@@ -422,6 +445,10 @@ def apply_watermark(
     text = clean_watermark_text(text)
     if not text:
         raise ValueError("Watermark text cannot be empty.")
+    if len(text) > MAX_WATERMARK_CHARS:
+        raise ValueError(
+            f"Watermark text can be at most {MAX_WATERMARK_CHARS} characters long."
+        )
 
     _report(reporter, 0, 100, "Applying watermark...")
     _check_cancelled(reporter)
@@ -505,7 +532,12 @@ def images_to_pdf(
         actual_reporter = reporter or kwargs.get("reporter")
     else:
         actual_out = out or kwargs.get("out") or kwargs.get("out_path")
-        actual_reporter = reporter or kwargs.get("reporter")
+        # Session.run(op, images=..., out_path=...) calls op(reporter, ...),
+        # so the reporter arrives as `src`. It was dropped here, so the
+        # Toolkit's Images -> PDF showed no progress and ignored Cancel.
+        actual_reporter = (
+            reporter or kwargs.get("reporter") or (src if _is_reporter(src) else None)
+        )
         actual_images = images or files or kwargs.get("picked_files")
 
     if actual_out is None:
@@ -535,19 +567,25 @@ def export_text(
     _report(reporter, 0, 100, "Extracting text...")
     _check_cancelled(reporter)
 
-    doc = pdfium.PdfDocument(str(src))
+    # One page at a time under the PDFium lock (see core/pdfium_lock.py)
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(src))
+        total = len(doc)
     texts: list[str] = []
-    total = len(doc)
-    for i, page in enumerate(doc):
-        _check_cancelled(reporter)
-        textpage = page.get_textpage()
-        page_text = textpage.get_text_range()
-        textpage.close()
-        page.close()
-        texts.append(f"--- Page {i + 1} ---\n{page_text}")
-        _report(reporter, i + 1, total, f"Extracted page {i + 1}/{total}")
-
-    doc.close()
+    try:
+        for i in range(total):
+            _check_cancelled(reporter)
+            with PDFIUM_LOCK:
+                page = doc[i]
+                textpage = page.get_textpage()
+                page_text = textpage.get_text_range()
+                textpage.close()
+                page.close()
+            texts.append(f"--- Page {i + 1} ---\n{page_text}")
+            _report(reporter, i + 1, total, f"Extracted page {i + 1}/{total}")
+    finally:
+        with PDFIUM_LOCK:
+            doc.close()
     return "\n\n".join(texts)
 
 
@@ -556,36 +594,48 @@ def ocr_document(
     src_path: Path | str | None = None,
     **kwargs: Any,
 ) -> str:
-    """Run OCR text recognition (using RapidOCR with fallback)."""
+    """Run OCR text recognition with RapidOCR (English and Chinese models;
+    it cannot read Hindi or Punjabi)."""
     if not src_path or not Path(src_path).is_file():
         return "(No document open for OCR.)"
 
     src = Path(src_path)
     try:
         from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        # Said plainly. Before, any OCR problem (engine missing, model file
+        # broken) was hidden by quietly returning Export Text's result
+        # instead, which is empty for a scan, so it looked like "no text".
+        raise RuntimeError("OCR is not available in this copy of the app.") from None
+    import pypdfium2 as pdfium
 
-        engine = RapidOCR()
-        import pypdfium2 as pdfium
-
+    engine = RapidOCR()
+    # PDFium only under its lock, one page at a time; the OCR itself runs
+    # without it (see core/pdfium_lock.py)
+    with PDFIUM_LOCK:
         doc = pdfium.PdfDocument(str(src))
-        results: list[str] = []
         total = len(doc)
+    results: list[str] = []
+    try:
         _report(reporter, 0, total, "Initializing OCR engine...")
         _check_cancelled(reporter)
 
-        for i, page in enumerate(doc):
+        for i in range(total):
             _check_cancelled(reporter)
-            pil_image = page.render(scale=2.0).to_pil()
-            page.close()
+            with PDFIUM_LOCK:
+                page = doc[i]
+                try:
+                    pil_image = render_to_pil(page, 2.0)
+                finally:
+                    page.close()
             ocr_res, _ = engine(pil_image)
             lines = [line[1] for line in ocr_res] if ocr_res else []
             results.append(f"--- Page {i + 1} ---\n" + "\n".join(lines))
             _report(reporter, i + 1, total, f"OCR on page {i + 1}/{total}")
-
-        doc.close()
-        return "\n\n".join(results)
-    except Exception:  # noqa: BLE001
-        return export_text(reporter, src_path=src, **kwargs)
+    finally:
+        with PDFIUM_LOCK:
+            doc.close()
+    return "\n\n".join(results)
 
 
 def pdf_to_images(
@@ -614,7 +664,9 @@ def pdf_to_images(
     target_dpi = dpi if dpi is not None else kwargs.get("dpi", 150)
     rep = reporter if reporter is not None else _NullReporter()
 
-    return _converter_pdf_to_images(rep, target_pdf, target_out_dir, dpi=target_dpi)
+    return _converter_pdf_to_images(
+        rep, target_pdf, target_out_dir, dpi=target_dpi, stem=kwargs.get("stem")
+    )
 
 
 # ── Registration Helper ──────────────────────────────────────────────

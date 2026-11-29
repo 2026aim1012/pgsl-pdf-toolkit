@@ -14,7 +14,6 @@ from pdf_toolkit.platform_compat import init_platform
 # Ensure platform configuration (e.g., XCB / libxcb-cursor on Linux) runs before Qt initialization
 init_platform()
 
-from PySide6.QtCore import QSettings
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
@@ -23,8 +22,9 @@ _gui_dir = str(Path(__file__).resolve().parent / "gui")
 if _gui_dir not in sys.path:
     sys.path.insert(0, _gui_dir)
 
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.main_window import MainWindow, ensure_application_fonts
-from pdf_toolkit.gui.session import Session
+from pdf_toolkit.gui.session import Session, remove_stale_temp_folders
 
 
 def load_stylesheet(dark_mode: bool = False) -> str:
@@ -48,6 +48,14 @@ def load_stylesheet(dark_mode: bool = False) -> str:
 
 
 def main() -> None:
+    # Developer-only: a measured task for scripts/device_capacity.py, run by
+    # the built app itself (see pdf_toolkit/devtools/benchmark.py). Users
+    # never start the app this way, and no window opens.
+    if len(sys.argv) > 1 and sys.argv[1] == "--pgsl-benchmark-worker":
+        from pdf_toolkit.devtools.benchmark import run_from_command_line
+
+        sys.exit(run_from_command_line(sys.argv[2:]))
+
     init_platform()
 
     app = QApplication(sys.argv)
@@ -68,11 +76,15 @@ def main() -> None:
     app.setFont(font)
 
     # Apply stylesheet based on persisted theme setting
-    settings = QSettings("PGSL", "PDF Toolkit")
+    settings = app_settings()
     dark_mode = settings.value("dark_mode", False, type=bool)
     stylesheet = load_stylesheet(dark_mode=dark_mode)
     if stylesheet:
         app.setStyleSheet(stylesheet)
+
+    # Copies of documents left in the temp folder by a copy of the app
+    # that crashed (or was killed) are deleted; ones in use are kept
+    remove_stale_temp_folders()
 
     # Initialize shared Session hub and MainWindow
     session = Session()

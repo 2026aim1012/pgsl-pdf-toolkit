@@ -15,7 +15,7 @@ a Linux machine at the same time, checks each build, and uploads the apps.
 - **By hand:** on GitHub open **Actions**, then **Build apps**, then **Run
   workflow** (pick the branch). It takes about 10 minutes.
 - **Automatically:** on a pull request that changes the build files, and
-  whenever a version tag like `v0.2.0` is pushed.
+  whenever a version tag like `v0.3.1` is pushed.
 
 When a run finishes, open it and scroll to **Artifacts**. There are three
 downloads, kept for 14 days:
@@ -36,11 +36,11 @@ testers that page together with the installer.
 **Releases:** pushing a tag does the rest. For example:
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
-GitHub then creates the v0.2.0 release with the three apps attached.
+GitHub then creates the v0.3.1 release with the three apps attached.
 
 ## Build on your own computer
 
@@ -62,7 +62,7 @@ bash packaging/macos/make_dmg.sh
 The Windows installer needs Windows and [Inno Setup 6](https://jrsoftware.org/isdl.php):
 
 ```powershell
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.2.0 packaging\windows\installer.iss
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.3.1 packaging\windows\installer.iss
 ```
 
 The first build takes a few minutes. You get:
@@ -77,6 +77,29 @@ On Windows and Linux, share the whole `dist/pgsl-pdf-toolkit` folder (zip
 it), not just the program file: the program needs the `_internal` folder
 next to it.
 
+### Linux builds to share: build on Ubuntu 22.04
+
+A Linux build runs only on systems whose glibc is as new as the build
+computer's, or newer. PyInstaller also copies some system libraries of the
+build computer into the app. The v0.3.0 release, built on GitHub's
+`ubuntu-latest`, needs glibc 2.43: it does not start on Ubuntu 24.04
+(`version 'GLIBC_2.43' not found`) or 22.04. A build made on Ubuntu 24.04
+needs 2.38, so it does not start on Ubuntu 22.04, Linux Mint 21 or Debian 12.
+So:
+
+- The GitHub build (`build.yml`) builds Linux on **Ubuntu 22.04** (glibc
+  2.35), the oldest Linux we support (PySide6 6.11 needs glibc 2.34 anyway),
+  and `check_build.py --max-glibc 2.35` fails the job if a build ever needs
+  more. If GitHub retires the `ubuntu-22.04` runner, build in an Ubuntu
+  22.04 container instead and keep the check.
+- A build made on your own newer Linux is fine for testing on that computer.
+  For people, share the GitHub build. Use a uv-managed Python
+  (`uv python install`), not one compiled on your computer (pyenv): that one
+  also needs your glibc.
+- `src/pdf_toolkit/resources/lib/libxcb-cursor.so.0` (Qt needs it to open
+  windows on X11, and many systems lack it) must come from Ubuntu 22.04 too;
+  see the README next to it.
+
 ## What `check_build.py` tells you
 
 - The **size** of the build.
@@ -84,6 +107,9 @@ next to it.
   numbers in Hindi), the PDFium library (page previews) and the OCR models.
 - With `--run`: whether the app starts and stays open for 10 seconds. If it
   crashes, it prints the error to paste into a GitHub issue.
+- On Linux: the newest **glibc** the build needs, and which files need it.
+  With `--max-glibc 2.35` the check fails above that version (the GitHub
+  build uses this).
 
 ## Opening the app the first time
 
@@ -101,5 +127,13 @@ The app is not code-signed (that costs money), so the system warns once:
 | App opens with no colours or styling | `resources/` not in the build | Check `datas` in `pdf-toolkit.spec` |
 | Blank page previews, or a PDFium error | PDFium library missing | `check_build.py` shows "MISSING PDFium"; check `binaries` in the spec |
 | `ModuleNotFoundError: No module named ...` | PyInstaller missed an import | Add the module name to `hiddenimports` in the spec |
+| Linux: `version 'GLIBC_2.38' not found` | Built on a newer Linux than the one it runs on | Use the GitHub build (Ubuntu 22.04); `check_build.py` shows what the build needs |
+| Linux: "xcb-cursor0 or libxcb-cursor0 is needed" | The bundled `libxcb-cursor` could not load | Check it with `objdump -T` (see `resources/lib/README.md`), or install `libxcb-cursor0` |
 | macOS: "is damaged and can't be opened" | macOS quarantine on a downloaded app | Run `xattr -cr "PGSL PDF Toolkit.app"` once |
 | Build is very large | The OCR library (ONNX Runtime + OpenCV) | Expected for now; note the size in the issue |
+
+## Measure what a computer can do
+
+`scripts/device_capacity.py` runs the built app on generated PDFs of
+growing size and reports the largest workload of each kind that finished
+reliably. See [DEVICE_CAPACITY.md](DEVICE_CAPACITY.md).

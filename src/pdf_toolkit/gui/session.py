@@ -61,6 +61,7 @@ Backend Contract with core/:
   - Read-only tools: fn(reporter: Reporter, *args, **kwargs) -> Any
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -69,10 +70,65 @@ from pathlib import Path
 from typing import Any
 
 import pypdfium2 as pdfium
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QLockFile, QObject, QThread, Signal
+
+from pdf_toolkit.core.pdfium_lock import PDFIUM_LOCK
 
 # Keep last 10 versions in temp folder so user can undo changes
 MAX_UNDO = 10
+
+# Leave at least this much free on the disk that holds the working copies.
+# Undo keeps up to MAX_UNDO full copies of the PDF (a 500 MB scan: about
+# 6 GB), and on many Linux systems the temp folder is in memory (tmpfs).
+FREE_SPACE_RESERVE = 200 * 1024 * 1024
+
+# Each Session works in a folder "pgsl_..." in the system's temp folder and
+# holds a lock file in it while the app runs (see remove_stale_temp_folders)
+TEMP_PREFIX = "pgsl_"
+LOCK_NAME = "session.lock"
+
+
+def free_space(path: Path) -> int:
+    """Free bytes on the disk that holds `path` (unlimited if unknown)."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return 2**62
+
+
+def remove_stale_temp_folders(temp_root: Path | str | None = None) -> list[Path]:
+    """Delete the working folders that crashed copies of the app left behind.
+
+    They hold full copies of the documents that were open, so they are
+    private and can be large, and nothing else deletes them on Windows.
+    A folder is deleted only when its lock file is stale: the program that
+    made it is no longer running. Folders of a copy of the app that is still
+    open, folders without a lock file (older versions) and links are left
+    alone. Returns the folders deleted.
+    """
+    root = Path(temp_root) if temp_root else Path(tempfile.gettempdir())
+    removed: list[Path] = []
+    try:
+        folders = [
+            p
+            for p in root.iterdir()
+            if p.name.startswith(TEMP_PREFIX) and p.is_dir() and not p.is_symlink()
+        ]
+    except OSError:
+        return removed
+    for folder in folders:
+        lock_path = folder / LOCK_NAME
+        if not lock_path.is_file():
+            continue
+        lock = QLockFile(str(lock_path))
+        lock.setStaleLockTime(0)  # stale only when its program is gone, never by age
+        if not lock.tryLock(0):
+            continue  # a running copy of the app uses it
+        lock.unlock()
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            removed.append(folder)
+    return removed
 
 
 class Cancelled(Exception):
@@ -90,12 +146,23 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
+def same_file(a: Path | str, b: Path | str) -> bool:
+    """True if both paths are the same file (also through a shortcut, or
+    with different letter case on Windows and macOS)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:  # one of them does not exist (yet)
+        return Path(a).resolve() == Path(b).resolve()
+
+
 def count_pages(path: Path) -> int:
     """Get total page count using pypdfium2."""
-    doc = pdfium.PdfDocument(str(path))
-    count = len(doc)
-    doc.close()
-    return count
+    with PDFIUM_LOCK:  # PDFium is not thread-safe, see core/pdfium_lock.py
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            return len(doc)
+        finally:
+            doc.close()
 
 
 # ── Background Worker & Progress Reporter ─────────────────────────────
@@ -194,9 +261,14 @@ class Session(QObject):
         super().__init__(parent)
 
         # Working directory for temp files
-        self.temp_dir = tempfile.TemporaryDirectory(prefix="pgsl_")
+        self.temp_dir = tempfile.TemporaryDirectory(prefix=TEMP_PREFIX)
         self.temp_path = Path(self.temp_dir.name)
         self._temp_counter = 0
+        # "In use" mark. If the app crashes, the lock goes stale and the
+        # next start deletes this folder (remove_stale_temp_folders).
+        self._temp_lock = QLockFile(str(self.temp_path / LOCK_NAME))
+        self._temp_lock.setStaleLockTime(0)
+        self._temp_lock.tryLock(0)
 
         # Document state
         self.source: Path | None = None  # Original file on disk
@@ -239,6 +311,14 @@ class Session(QObject):
     @property
     def can_undo(self) -> bool:
         return len(self.undo_stack) > 0 and not self.busy
+
+    def is_open_file(self, path: Path | str) -> bool:
+        """True if `path` is the PDF that is open now."""
+        return (
+            self.has_document
+            and self.source is not None
+            and same_file(path, self.source)
+        )
 
     @property
     def file_info(self) -> str:
@@ -306,11 +386,7 @@ class Session(QObject):
         # The same file again (e.g. double-clicked in the Explorer): keep it
         # as it is. Re-reading it from disk would silently throw away every
         # change made since it was opened, and the Undo history with it.
-        if (
-            self.has_document
-            and self.source is not None
-            and path.resolve() == self.source.resolve()
-        ):
+        if self.is_open_file(path):
             self.statusMessage.emit(f"{path.name} is already open")
             return True
 
@@ -332,8 +408,11 @@ class Session(QObject):
             self.errorMessage.emit(f"Could not open {path.name}: {e}")
             return False
 
-        # Reset undo history for the new document
+        # Reset undo history for the new document, and delete the previous
+        # document's temp copy (before, every opened file stayed in the temp
+        # folder until the app was closed).
         self._clear_undo()
+        self._drop_saved_copy()
         self.source = path
         self._saved_copy = work_copy
         self._set_current(work_copy, page_count=pages)
@@ -347,34 +426,60 @@ class Session(QObject):
         return self.save_as(self.source)
 
     def save_as(self, path: Path | str) -> bool:
-        """Save current document to a target file."""
+        """Save current document to a target file. Never raises: a failure
+        is reported with errorMessage and False is returned."""
         if not self.current:
             return False
         target = Path(path)
+        # Saving onto a shortcut (symbolic link) updates the file it points
+        # to and keeps the shortcut. Before, the shortcut was replaced by a
+        # plain file and the real file never got the changes.
+        write_to = target
+        with contextlib.suppress(OSError):
+            if target.is_symlink():
+                write_to = target.resolve()
         # Write to a hidden file next to the target first, then swap it in.
         # If the copy fails half-way (disk full, USB stick pulled out), the
-        # user's original file is left exactly as it was.
-        partial = target.with_name(f".{target.name}.saving")
+        # user's original file is left exactly as it was. The hidden file
+        # gets a short name of its own: ".<name>.saving" was too long when
+        # the name was already near the 255-byte limit (about 80 Hindi
+        # letters), and then Save failed without any message, even when
+        # chosen while quitting, so the changes were lost.
+        partial: Path | None = None
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.current, partial)
-            os.replace(partial, target)
-            self.source = target
-            self._saved_copy = self.current
-            self.modifiedChanged.emit(False)
-            self.fileInfoChanged.emit(self.file_info)
-            self.statusMessage.emit(f"Saved to {target.name}")
-            return True
+            write_to.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp_name = tempfile.mkstemp(
+                prefix=".pgsl-", suffix=".saving", dir=write_to.parent
+            )
+            os.close(handle)
+            partial = Path(temp_name)
+            shutil.copyfile(self.current, partial)
+            # Keep the permissions of the file being replaced, so a private
+            # file stays private; a new file gets those of the document.
+            shutil.copymode(write_to if write_to.exists() else self.current, partial)
+            os.replace(partial, write_to)
         except OSError as e:
-            partial.unlink(missing_ok=True)
+            if partial is not None:
+                with contextlib.suppress(OSError):
+                    partial.unlink(missing_ok=True)
             self.errorMessage.emit(f"Failed to save {target.name}: {e}")
             return False
+
+        old_saved, self._saved_copy = self._saved_copy, self.current
+        if old_saved not in (None, self.current) and old_saved not in self.undo_stack:
+            old_saved.unlink(missing_ok=True)  # nothing refers to it any more
+        self.source = target
+        self.modifiedChanged.emit(False)
+        self.fileInfoChanged.emit(self.file_info)
+        self.statusMessage.emit(f"Saved to {target.name}")
+        return True
 
     def close(self) -> None:
         """Close current document and clear working state."""
         if self.busy:
             return
         self._clear_undo()
+        self._drop_saved_copy()
         self.source = None
         self._saved_copy = None
         self._set_current(None)
@@ -398,6 +503,17 @@ class Session(QObject):
             return False
         if not self.has_document:
             self.errorMessage.emit("No document open.")
+            return False
+
+        needed = self._space_needed(opts)
+        if not self._make_room(needed):
+            self.errorMessage.emit(
+                "No space left for this task: "
+                f"{format_size(free_space(self.temp_path))} free on the disk "
+                "where the app keeps its working copies, about "
+                f"{format_size(needed + FREE_SPACE_RESERVE)} needed. "
+                "Free some disk space and try again."
+            )
             return False
 
         src = self.current
@@ -461,6 +577,7 @@ class Session(QObject):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
             self.worker.wait()
+        self._temp_lock.unlock()  # on Windows a held lock file cannot be deleted
         try:
             self.temp_dir.cleanup()
         except OSError:
@@ -559,6 +676,52 @@ class Session(QObject):
         self.undo_stack.clear()
         if self.current and self.current != self._saved_copy:
             self.current.unlink(missing_ok=True)
+
+    def _drop_saved_copy(self) -> None:
+        """Delete the temp copy of the last saved state, once the document
+        it belongs to is closed or replaced."""
+        if self._saved_copy is not None:
+            self._saved_copy.unlink(missing_ok=True)
+
+    def _space_needed(self, opts: dict[str, Any]) -> int:
+        """About how much a tool needs in the temp folder: the new version
+        of the document (as big as now, plus any PDF it adds) and as much
+        again for the tool's own work files."""
+        size = self.current.stat().st_size if self.current else 0
+        for value in opts.values():
+            if isinstance(value, Path) and value.is_file():
+                size += value.stat().st_size
+        return 2 * size
+
+    def _make_room(self, needed: int) -> bool:
+        """True if `needed` bytes and the reserve are free in the temp folder.
+        When they are not, the oldest undo steps are deleted, one by one, but
+        only if deleting them can free enough: otherwise they are kept."""
+        want = needed + FREE_SPACE_RESERVE
+        if free_space(self.temp_path) >= want:
+            return True
+        could_free = sum(
+            p.stat().st_size
+            for p in self.undo_stack
+            if p != self._saved_copy and p.exists()
+        )
+        if free_space(self.temp_path) + could_free < want:
+            return False
+        dropped = 0
+        while free_space(self.temp_path) < want and self.undo_stack:
+            oldest = self.undo_stack.pop(0)
+            if oldest != self._saved_copy:
+                oldest.unlink(missing_ok=True)
+            dropped += 1
+        if dropped:
+            what = (
+                "the oldest undo step was"
+                if dropped == 1
+                else f"the {dropped} oldest undo steps were"
+            )
+            self.statusMessage.emit(f"Low on disk space: {what} removed.")
+            self.undoAvailable.emit(self.can_undo)
+        return free_space(self.temp_path) >= needed + FREE_SPACE_RESERVE
 
     def _new_temp(self, suffix: str) -> Path:
         self._temp_counter += 1

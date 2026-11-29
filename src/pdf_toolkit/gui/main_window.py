@@ -21,10 +21,11 @@ from pdf_toolkit.platform_compat import init_platform
 
 init_platform()
 
-from PySide6.QtCore import QPoint, QSettings, QSize, Qt
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QFontDatabase,
+    QGuiApplication,
     QIcon,
     QKeySequence,
     QShortcut,
@@ -50,6 +51,7 @@ if _gui_dir not in sys.path:
     sys.path.insert(0, _gui_dir)
 
 from pdf_toolkit import __version__
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.explorer import ExplorerPanel
 from pdf_toolkit.gui.preview import PreviewPanel
 from pdf_toolkit.gui.session import Session
@@ -160,7 +162,7 @@ class MainWindow(QMainWindow):
             else get_default_registry().bind_session(self.session)
         )
 
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         saved_dark = settings.value("dark_mode", False, type=bool)
         self._dark_mode = False
 
@@ -528,6 +530,7 @@ class MainWindow(QMainWindow):
                 [
                     ("Ctrl + Z", "Undo the last change"),
                     ("Escape", "Cancel the running task"),
+                    ("Shift + Left / Right", "Select several pages (thumbnails)"),
                     ("Ctrl + Shift + Left / Right", "Move the selected pages"),
                 ],
             ),
@@ -537,7 +540,10 @@ class MainWindow(QMainWindow):
                     ("Left / Right", "Previous / next page"),
                     ("Page Up / Page Down", "Previous / next page"),
                     ("Tab / Shift + Tab", "Next / previous control"),
-                    ("Space", "Select, or press the focused button"),
+                    (
+                        "Space",
+                        "Tick a file in the Explorer, or press the focused button",
+                    ),
                     ("Enter", "Open the selected file in the Explorer"),
                 ],
             ),
@@ -566,8 +572,9 @@ class MainWindow(QMainWindow):
             "<li>Merge, split, reorder, rotate, insert and delete pages</li>"
             "<li>Images \u2194 PDF</li>"
             "<li>Compression that never makes a file bigger</li>"
-            "<li>Watermarks and page numbers in English and Hindi</li>"
-            "<li>Text export and OCR, fully offline</li>"
+            "<li>Watermarks in English, Hindi and Punjabi; page numbers in "
+            "Latin or Devanagari numerals</li>"
+            "<li>Text export, and OCR for English scans, fully offline</li>"
             "<li>Undo for every change; your original stays safe</li>"
             "</ul>"
             "<p>Made for the IIT Ropar Store &amp; Purchase and Student "
@@ -621,11 +628,18 @@ class MainWindow(QMainWindow):
         """Prompt to save if modified, then cleanup temporary session state."""
         if self.session.modified:
             choice = ask_save_changes(self, self._document_name(), "quitting")
-            if choice == "save":
-                self._on_save()
-            if choice == "cancel" or (choice == "save" and self.session.modified):
+            if choice == "cancel":
                 event.ignore()  # stay open; nothing is lost
                 return
+            if choice == "save":
+                # Ignored first: if saving fails in any way, even with an
+                # unexpected error, the window stays open and nothing is lost.
+                # (A save error used to escape from here and the app quit.)
+                event.ignore()
+                self._on_save()
+                if self.session.modified:
+                    return
+                event.accept()
 
         # Persist window geometry and splitter sizes
         self._save_settings()
@@ -673,7 +687,7 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         """Persist window geometry and splitter sizes using standard QSettings key."""
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         settings.setValue("geometry", self.saveGeometry())
         settings.setValue("window_size", self.size())
         settings.setValue("window_pos", self.pos())
@@ -685,7 +699,7 @@ class MainWindow(QMainWindow):
 
     def _restore_window_geometry(self) -> None:
         """Restore window geometry and size from QSettings, falling back to default 1280x720."""
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         geo = settings.value("geometry")
         if geo:
             self.restoreGeometry(geo)
@@ -708,10 +722,27 @@ class MainWindow(QMainWindow):
                 self.move(int(pos[0]), int(pos[1]))
             except (ValueError, TypeError):
                 pass
+        self._keep_on_screen()
+
+    def _keep_on_screen(self) -> None:
+        """Bring the window back if it would open (mostly) off-screen: the
+        saved position can be on a monitor that is no longer connected,
+        and then the window could not be seen or moved back."""
+        frame = self.frameGeometry()
+        for screen in QGuiApplication.screens():
+            seen = screen.availableGeometry().intersected(frame)
+            if seen.width() >= 120 and seen.height() >= 60:
+                return  # enough of it (with the title bar) is visible
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        self.resize(min(self.width(), area.width()), min(self.height(), area.height()))
+        self.move(area.center() - self.rect().center())
 
     def _restore_splitter_sizes(self) -> None:
         """Restore splitter sizes from QSettings, falling back to default [250, 690, 340]."""
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         saved = settings.value("splitter_sizes")
         if saved and isinstance(saved, list) and len(saved) == 3:
             try:

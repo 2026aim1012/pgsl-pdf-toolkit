@@ -65,6 +65,30 @@ def _filters_of(image: Any) -> list[str]:
     return [str(raw)]
 
 
+def _jpeg_mode(image: Any) -> str | None:
+    """The Pillow mode ("RGB" or "L") to re-save this image as JPEG without
+    changing its colours, or None if that is not possible."""
+    import pikepdf
+
+    space = image.get("/ColorSpace")
+    if space is None:
+        return None
+    if str(space) in _JPEG_SAFE_COLORSPACES:
+        return _JPEG_SAFE_COLORSPACES[str(space)]
+    # [/ICCBased <profile>]: photos from cameras, scanners, Word and
+    # LibreOffice carry a colour profile. They were skipped, so Compress did
+    # nothing for such PDFs. JPEG data in the same colour space (the profile
+    # stays) keeps the colours.
+    if (
+        isinstance(space, pikepdf.Array)
+        and len(space) == 2
+        and space[0] == pikepdf.Name.ICCBased
+        and isinstance(space[1], pikepdf.Stream)
+    ):
+        return {3: "RGB", 1: "L"}.get(int(space[1].get("/N", 0)))
+    return None
+
+
 def _can_recompress(image: Any) -> bool:
     """True if this image is a plain 8-bit RGB or grey photo we can safely re-save."""
     if image.get("/ImageMask", False):
@@ -73,7 +97,7 @@ def _can_recompress(image: Any) -> bool:
         return False  # colours are remapped; JPEG would get them wrong
     if int(image.get("/BitsPerComponent", 0)) != 8:
         return False
-    if str(image.get("/ColorSpace", "")) not in _JPEG_SAFE_COLORSPACES:
+    if _jpeg_mode(image) is None:
         return False
     return not any(f in _SKIP_FILTERS for f in _filters_of(image))
 
@@ -100,7 +124,10 @@ def _recompress_images(pdf: Any, quality: int, reporter: Reporter | None) -> int
             f"Compressing images on page {page_number}/{total}...",
         )
 
-        for image in page.images.values():
+        # get_images() also finds photos inside form XObjects (how Word,
+        # LibreOffice and many scanners place them; they were skipped).
+        # page.images, used before, is deprecated in pikepdf.
+        for image in page.get_images().values():
             key = image.objgen
             if key in seen:
                 continue
@@ -114,7 +141,7 @@ def _recompress_images(pdf: Any, quality: int, reporter: Reporter | None) -> int
             except Exception:  # noqa: BLE001, S112 - undecodable images are left as they are
                 continue
 
-            mode = _JPEG_SAFE_COLORSPACES[str(image.ColorSpace)]
+            mode = _jpeg_mode(image)
             if picture.mode != mode:
                 picture = picture.convert(mode)
 

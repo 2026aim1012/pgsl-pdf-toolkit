@@ -4,7 +4,7 @@
 ;
 ; Build the app first, then the installer (on Windows, with Inno Setup 6):
 ;     uv run pyinstaller pdf-toolkit.spec --noconfirm
-;     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.2.0 packaging\windows\installer.iss
+;     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.3.1 packaging\windows\installer.iss
 ;
 ; GitHub's "Build apps" workflow does both steps by itself.
 ;

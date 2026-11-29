@@ -5,11 +5,17 @@ Checks a PyInstaller build after `uv run pyinstaller pdf-toolkit.spec`.
 
     uv run python packaging/check_build.py          # check files and size
     uv run python packaging/check_build.py --run    # also start the app once
+    uv run python packaging/check_build.py --max-glibc 2.35   # Linux
 
-It answers three questions:
+It answers these questions:
 1. Did the files the app needs at run time make it into the build?
 2. How big is the build?
 3. (with --run) Does the app start and stay open, or crash straight away?
+4. (Linux) Which glibc does the build need? A Linux build runs only on
+   systems with that glibc or a newer one, and PyInstaller copies some
+   system libraries of the BUILD computer into it. The v0.3.0 release,
+   built on GitHub's ubuntu-latest, needed glibc 2.43 and did not start on
+   Ubuntu 24.04 or 22.04. --max-glibc makes the check fail above a version.
 
 It exits with code 0 when everything is fine and 1 when something is
 missing, so the GitHub build workflow can use it too.
@@ -19,6 +25,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -71,6 +79,39 @@ def check_files(folder: Path) -> list[str]:
     return missing
 
 
+def glibc_needed(folder: Path) -> tuple[tuple[int, ...], list[str]] | None:
+    """The newest glibc version that any program file in the build asks
+    for, and the files that ask for it. None when objdump is missing
+    (it comes with binutils, which PyInstaller itself needs on Linux)."""
+    objdump = shutil.which("objdump")
+    if objdump is None:
+        return None
+    newest: tuple[int, ...] = (0,)
+    files: list[str] = []
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        listing = subprocess.run(
+            [objdump, "-T", str(path)], capture_output=True, text=True, check=False
+        ).stdout
+        found = re.findall(r"\bGLIBC_(\d+(?:\.\d+)+)\b", listing)
+        if not found:
+            continue
+        top = max(tuple(int(part) for part in v.split(".")) for v in found)
+        if top > newest:
+            newest, files = top, [path.name]
+        elif top == newest:
+            files.append(path.name)
+    return newest, files
+
+
+def version_text(version: tuple[int, ...]) -> str:
+    return ".".join(str(part) for part in version)
+
+
 def try_start(program: Path, seconds: int = 10) -> bool:
     """Start the app; it passes if it is still running after `seconds`."""
     env = dict(os.environ)
@@ -99,6 +140,10 @@ def try_start(program: Path, seconds: int = 10) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--run", action="store_true", help="also start the app once")
+    parser.add_argument(
+        "--max-glibc",
+        help="Linux: fail if the build needs a newer glibc than this, e.g. 2.35",
+    )
     args = parser.parse_args()
 
     folder, program = find_build()
@@ -121,6 +166,24 @@ def main() -> int:
     if not program.is_file():
         print(f"FAIL program not found: {program}")
         return 1
+
+    if sys.platform.startswith("linux"):
+        needed = glibc_needed(folder)
+        if needed is None:
+            print("?       glibc needed: unknown (install binutils for objdump)")
+            ok = ok and not args.max_glibc
+        else:
+            version, files = needed
+            shown = ", ".join(files[:5]) + (" ..." if len(files) > 5 else "")
+            print(f"INFO    needs glibc {version_text(version)} or newer ({shown})")
+            if args.max_glibc:
+                limit = tuple(int(part) for part in args.max_glibc.split("."))
+                if version > limit:
+                    print(
+                        f"FAIL    newer than {args.max_glibc}: build on an older "
+                        "Linux (see docs/BUILDING.md)"
+                    )
+                    ok = False
 
     if args.run:
         ok = try_start(program) and ok

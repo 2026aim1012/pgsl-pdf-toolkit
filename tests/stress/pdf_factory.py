@@ -257,3 +257,76 @@ def images(folder: Path) -> dict[str, Path]:
     (p := folder / "broken.png").write_bytes(b"\x89PNG not really")
     out["broken"] = p
     return out
+
+
+def _photo_stream(pdf: pikepdf.Pdf, colorspace) -> pikepdf.Stream:
+    """A 1200 x 900 photo-like picture, stored losslessly (Flate)."""
+    import zlib
+
+    noise = Image.effect_noise((1200, 900), 25).convert("L")
+    ramp = Image.linear_gradient("L").resize((1200, 900))
+    picture = Image.merge(
+        "RGB", (noise, ramp, ramp.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+    )
+    stream = pikepdf.Stream(pdf, zlib.compress(picture.tobytes()))
+    stream.stream_dict.update(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.XObject,
+            Subtype=pikepdf.Name.Image,
+            Width=1200,
+            Height=900,
+            ColorSpace=colorspace,
+            BitsPerComponent=8,
+            Filter=pikepdf.Name.FlateDecode,
+        )
+    )
+    return stream
+
+
+def photo_with_profile(folder: Path) -> Path:
+    """A photo with an ICC colour profile, as cameras, scanners and Office
+    save them ([/ICCBased ...] colour space)."""
+    from PIL import ImageCms
+
+    pdf = pikepdf.new()
+    profile = pikepdf.Stream(
+        pdf, ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    )
+    profile.stream_dict.N = 3
+    photo = _photo_stream(
+        pdf, pikepdf.Array([pikepdf.Name.ICCBased, pdf.make_indirect(profile)])
+    )
+    page = pikepdf.Page(
+        pikepdf.Dictionary(Type=pikepdf.Name.Page, MediaBox=[0, 0, 612, 792])
+    )
+    page.obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=photo))
+    page.obj.Contents = pdf.make_stream(b"q 500 0 0 375 50 200 cm /Im0 Do Q")
+    pdf.pages.append(page)
+    path = folder / "photo_profile.pdf"
+    pdf.save(path)
+    return path
+
+
+def photo_in_form(folder: Path) -> Path:
+    """A photo drawn through a form XObject, the way Word, LibreOffice and
+    many scanners place pictures."""
+    pdf = pikepdf.new()
+    photo = _photo_stream(pdf, pikepdf.Name.DeviceRGB)
+    form = pikepdf.Stream(pdf, b"q 500 0 0 375 0 0 cm /Im0 Do Q")
+    form.stream_dict.update(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.XObject,
+            Subtype=pikepdf.Name.Form,
+            BBox=[0, 0, 612, 792],
+            Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=photo)),
+        )
+    )
+    page = pikepdf.Page(
+        pikepdf.Dictionary(Type=pikepdf.Name.Page, MediaBox=[0, 0, 612, 792])
+    )
+    page.obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Fm0=form))
+    page.obj.Contents = pdf.make_stream(b"q 1 0 0 1 50 200 cm /Fm0 Do Q")
+    pdf.pages.append(page)
+    path = folder / "photo_in_form.pdf"
+    pdf.save(path)
+    return path
