@@ -161,30 +161,26 @@ def test_main_window_document_lifecycle(qapp, tmp_path):
 
 
 def test_help_menu_dialogs(qapp, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    from pdf_toolkit.gui.widgets.dialogs import MessageDialog
+
     session = Session()
     window = MainWindow(session=session)
+    shown = []
+    monkeypatch.setattr(MessageDialog, "exec", lambda dialog: shown.append(dialog))
 
-    shortcuts_shown = []
-    about_shown = []
-
-    monkeypatch.setattr(
-        "pdf_toolkit.gui.main_window.QMessageBox.information",
-        lambda parent, title, text: shortcuts_shown.append((title, text)),
-    )
-    monkeypatch.setattr(
-        "pdf_toolkit.gui.main_window.QMessageBox.about",
-        lambda parent, title, text: about_shown.append((title, text)),
-    )
+    def all_text(dialog):
+        return " ".join(label.text() for label in dialog.findChildren(QLabel))
 
     window.act_shortcuts.trigger()
-    assert len(shortcuts_shown) == 1
-    assert "Keyboard Shortcuts" in shortcuts_shown[0][0]
-    assert "Ctrl + O" in shortcuts_shown[0][1]
+    assert len(shown) == 1
+    assert "Keyboard shortcuts" in shown[0].windowTitle()
+    assert "Open a PDF" in all_text(shown[0])
 
     window.act_about.trigger()
-    assert len(about_shown) == 1
-    assert "About" in about_shown[0][0]
-    assert "0.2.0" in about_shown[0][1]
+    assert len(shown) == 2
+    assert "0.2.0" in all_text(shown[1])
 
     window.close()
     session.cleanup()
@@ -294,13 +290,21 @@ def test_ui_interaction_and_focus_revert(qapp):
     window.theme_btn.click()
     assert not window.theme_btn.hasFocus()
 
-    # 3. All buttons should have TabFocus policy (keyboard navigation works, mouse click doesn't stick)
+    # 3. Every button is reachable with Tab. macOS skips TabFocus-only
+    #    buttons, so there they use StrongFocus.
+    import sys
+
+    expected = (
+        Qt.FocusPolicy.StrongFocus
+        if sys.platform == "darwin"
+        else Qt.FocusPolicy.TabFocus
+    )
     buttons = window.findChildren(QPushButton)
     assert len(buttons) >= 15
     for btn in buttons:
-        assert btn.focusPolicy() == Qt.FocusPolicy.TabFocus
+        assert btn.focusPolicy() == expected
 
-    # 4. Menubar actions exist and top menus are managed
+    # 4. Menubar actions exist; Qt itself opens and closes the menus
     assert window.menuBar() is not None
     assert len(window.menuBar().actions()) >= 4
     assert hasattr(window, "_app_menus")
@@ -308,16 +312,8 @@ def test_ui_interaction_and_focus_revert(qapp):
     for menu in window._app_menus:
         assert menu.parent() is window.menuBar()
 
-    # 5. Opening one menu closes any previously open menu
-    m0, m1 = window._app_menus[0], window._app_menus[1]
-    m0.show()
-    assert m0.isVisible()
-    m1.aboutToShow.emit()
-    assert not m0.isVisible()
-
-    # 6. Clicking empty area in window reverts active UI state and closes open menus
-    m1.show()
-    assert m1.isVisible()
+    # 5. Clicking an empty part of the window clears keyboard focus
+    window.theme_btn.setFocus()
     press_ev = QMouseEvent(
         QEvent.Type.MouseButtonPress,
         QPointF(window.rect().center()),
@@ -326,7 +322,7 @@ def test_ui_interaction_and_focus_revert(qapp):
         Qt.KeyboardModifier.NoModifier,
     )
     window.mousePressEvent(press_ev)
-    assert not m1.isVisible()
+    assert not window.theme_btn.hasFocus()
 
     # 7. Smooth preview scaling label is active
     assert isinstance(window.preview_panel.page_label, SmoothPageLabel)

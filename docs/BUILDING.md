@@ -22,11 +22,16 @@ downloads, kept for 14 days:
 
 | Download | What is inside |
 | --- | --- |
-| `PGSL-PDF-Toolkit-macOS` | `PGSL PDF Toolkit.app` for Apple Silicon Macs (M1 and later) |
-| `PGSL-PDF-Toolkit-Windows` | the `pgsl-pdf-toolkit` folder with the `.exe` |
-| `PGSL-PDF-Toolkit-Linux` | the `pgsl-pdf-toolkit` folder as a `.tar.gz` |
+| `PGSL-PDF-Toolkit-macOS` | `PGSL-PDF-Toolkit-<version>-macOS.dmg`: the Mac installer, for Apple Silicon Macs (M1 and later) |
+| `PGSL-PDF-Toolkit-Windows` | `PGSL-PDF-Toolkit-<version>-Windows-Setup.exe`: the Windows installer; and `...-Windows-Portable.zip`, which runs without installing |
+| `PGSL-PDF-Toolkit-Linux` | `PGSL-PDF-Toolkit-<version>-Linux.tar.gz` |
 
-GitHub wraps each download in one more zip, so unzip twice.
+GitHub wraps each download in one more zip: unzip it once to get the
+installer. Each run also installs the Windows Setup.exe silently and opens
+the Mac dmg, to check the installers really work.
+
+How people install and give feedback: see [INSTALL.md](INSTALL.md). Send
+testers that page together with the installer.
 
 **Releases:** pushing a tag does the rest. For example:
 
@@ -45,6 +50,19 @@ From the project folder:
 uv sync --all-extras --dev                    # installs PyInstaller too
 uv run pyinstaller pdf-toolkit.spec --noconfirm
 uv run python packaging/check_build.py --run  # checks the result
+```
+
+Then, to make the Mac installer (`PGSL-PDF-Toolkit-<version>-macOS.dmg` in
+the project folder):
+
+```bash
+bash packaging/macos/make_dmg.sh
+```
+
+The Windows installer needs Windows and [Inno Setup 6](https://jrsoftware.org/isdl.php):
+
+```powershell
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.2.0 packaging\windows\installer.iss
 ```
 
 The first build takes a few minutes. You get:

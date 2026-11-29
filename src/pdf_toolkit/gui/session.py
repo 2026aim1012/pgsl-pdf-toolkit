@@ -61,6 +61,7 @@ Backend Contract with core/:
   - Read-only tools: fn(reporter: Reporter, *args, **kwargs) -> Any
 """
 
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -216,6 +217,11 @@ class Session(QObject):
         self.worker: WorkerThread | None = None
         self._on_done: Callable[[Any], None] | None = None
 
+        # Asked before opening another file throws away unsaved changes.
+        # The main window sets it to a "Save / Discard / Cancel" dialog; it
+        # returns True to go ahead. None (e.g. in tests) means "go ahead".
+        self.confirm_discard: Callable[[], bool] | None = None
+
     # ── Properties ───────────────────────────────────────────────────
 
     @property
@@ -297,6 +303,25 @@ class Session(QObject):
             self.errorMessage.emit(f"File not found: {path}")
             return False
 
+        # The same file again (e.g. double-clicked in the Explorer): keep it
+        # as it is. Re-reading it from disk would silently throw away every
+        # change made since it was opened, and the Undo history with it.
+        if (
+            self.has_document
+            and self.source is not None
+            and path.resolve() == self.source.resolve()
+        ):
+            self.statusMessage.emit(f"{path.name} is already open")
+            return True
+
+        # A different file while there are unsaved changes: ask first.
+        if (
+            self.modified
+            and self.confirm_discard is not None
+            and not self.confirm_discard()
+        ):
+            return False
+
         work_copy = self._new_temp(path.suffix or ".pdf")
         try:
             shutil.copy2(path, work_copy)
@@ -326,9 +351,14 @@ class Session(QObject):
         if not self.current:
             return False
         target = Path(path)
+        # Write to a hidden file next to the target first, then swap it in.
+        # If the copy fails half-way (disk full, USB stick pulled out), the
+        # user's original file is left exactly as it was.
+        partial = target.with_name(f".{target.name}.saving")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.current, target)
+            shutil.copy2(self.current, partial)
+            os.replace(partial, target)
             self.source = target
             self._saved_copy = self.current
             self.modifiedChanged.emit(False)
@@ -336,6 +366,7 @@ class Session(QObject):
             self.statusMessage.emit(f"Saved to {target.name}")
             return True
         except OSError as e:
+            partial.unlink(missing_ok=True)
             self.errorMessage.emit(f"Failed to save {target.name}: {e}")
             return False
 

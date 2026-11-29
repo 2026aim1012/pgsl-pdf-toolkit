@@ -11,7 +11,7 @@ Built by Piyush, Chiranton, Johan and Harsh for the PGSL course at IIT Ropar.
 | Area | Tools |
 | --- | --- |
 | Pages | Rotate, delete, reverse, reorder (drag or keyboard), insert pages from another PDF |
-| Files | Merge several PDFs in a chosen order |
+| Files | Merge several PDFs in a chosen order; split one PDF into several files at chosen pages |
 | Size | Compress with a quality slider; shows the size before and after |
 | Convert | Images (JPG, PNG) to PDF, PDF pages to images |
 | Stamp | Page numbers in Latin or Devanagari numerals, text watermark |
@@ -24,25 +24,27 @@ Download the app for your system from the
 [Releases page](https://github.com/2026aim1012/pgsl-pdf-toolkit/releases).
 No Python is needed.
 
+Step-by-step help and a checklist for testers: [docs/INSTALL.md](docs/INSTALL.md).
+
 ### Windows
 
-1. Download `PGSL-PDF-Toolkit-Windows.zip` and unzip it.
-2. Open the `pgsl-pdf-toolkit` folder and double-click `pgsl-pdf-toolkit.exe`.
-3. The first time, Windows may say **"Windows protected your PC"**. Click
-   **More info**, then **Run anyway**. This happens because the app is not
-   code-signed; it only appears once.
+1. Download `PGSL-PDF-Toolkit-<version>-Windows-Setup.exe` and double-click it.
+2. If Windows says **"Windows protected your PC"**, click **More info**, then
+   **Run anyway** (the app is not code-signed yet).
+3. Click **Next → Install → Finish**. No administrator password is needed.
+   The app is in the Start menu; uninstall it from Settings → Apps.
 
-Keep the `.exe` inside its folder: it needs the `_internal` folder next to it.
+No permission to install? Use `...-Windows-Portable.zip`: unzip it and run
+`pgsl-pdf-toolkit.exe` (keep it inside its folder).
 
 ### macOS (Apple Silicon: M1 and later)
 
-1. Download `PGSL-PDF-Toolkit-macOS.zip` and double-click it to unzip.
-2. Drag **PGSL PDF Toolkit** into your **Applications** folder.
-3. The first time, **right-click** the app, choose **Open**, then **Open**
-   again. (A normal double-click shows "cannot be opened because the
-   developer cannot be verified", because the app is not code-signed.)
-4. If macOS says the app **"is damaged"**, run this once in Terminal, then
-   open it again:
+1. Download `PGSL-PDF-Toolkit-<version>-macOS.dmg` and double-click it.
+2. Drag **PGSL PDF Toolkit** onto the **Applications** folder in the window.
+3. The first time, macOS blocks it because it is not code-signed:
+   - macOS 15 or newer: **System Settings → Privacy & Security → Open Anyway**.
+   - macOS 14 or older: **right-click** the app → **Open** → **Open**.
+4. If macOS says the app **"is damaged"**, run this once in Terminal:
 
    ```bash
    xattr -cr "/Applications/PGSL PDF Toolkit.app"
@@ -50,13 +52,25 @@ Keep the `.exe` inside its folder: it needs the `_internal` folder next to it.
 
 ### Linux
 
-1. Download `PGSL-PDF-Toolkit-Linux.tar.gz`.
+1. Download `PGSL-PDF-Toolkit-<version>-Linux.tar.gz`.
 2. Unpack it and start the app:
 
    ```bash
-   tar -xzf PGSL-PDF-Toolkit-Linux.tar.gz
+   tar -xzf PGSL-PDF-Toolkit-*-Linux.tar.gz
    ./pgsl-pdf-toolkit/pgsl-pdf-toolkit
    ```
+
+## Finding your way around
+
+The window has three parts:
+
+- **Explorer** (left): click **Open folder…**, then click a PDF to open it.
+- **Preview** (middle): the open page, with all pages as small pictures
+  underneath. Drag a picture to move that page.
+- **PDF Toolkit** (right): five big buttons choose a group of tools
+  (Pages, Compress, Convert, Stamp, Text). **Undo** is always at the bottom.
+
+Nothing is changed in your original file until you choose **File → Save**.
 
 ## Using it with the keyboard
 
@@ -75,6 +89,8 @@ On a Mac, use **⌘ Cmd** wherever this says Ctrl.
 | Ctrl+S / Ctrl+Shift+S | Save / Save As |
 | Esc | Cancel a running task |
 | F8 / F9 | Show or hide the Explorer / Toolkit |
+| Ctrl+D | Switch between light and dark mode |
+| F1 | Show all keyboard shortcuts |
 
 Screen readers (VoiceOver on macOS, Narrator on Windows) read out every
 button and each page thumbnail.

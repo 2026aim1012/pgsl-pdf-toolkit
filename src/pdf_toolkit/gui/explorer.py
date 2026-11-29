@@ -5,7 +5,6 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from pdf_toolkit.core.converter import images_to_pdf
 from pdf_toolkit.gui.session import Session
+from pdf_toolkit.gui.widgets.dialogs import Choice, MessageDialog
 
 PDF_EXT = {".pdf"}
 IMG_EXT = {".png", ".jpg", ".jpeg"}
@@ -69,44 +69,47 @@ class ElidedLabel(QLabel):
         super().setText(elided)
 
 
-class MergeOrderDialog(QDialog):
-    """Lets the user arrange files (top = first) before merging or converting."""
+class MergeOrderDialog(MessageDialog):
+    """Lets the user arrange files (top = first) before merging or converting.
+
+    exec() returns Accepted when "Use This Order" is pressed, like before."""
 
     def __init__(self, files, parent=None, title="Choose file order"):
-        super().__init__(parent)
-        self.setWindowTitle(title)
+        super().__init__(
+            parent,
+            "question",
+            title,
+            "Files are used from top to bottom. Select one and move it up or down.",
+            choices=[
+                Choice("cancel", "Cancel", "cancel"),
+                Choice("ok", "Use This Order", "primary"),
+            ],
+        )
         self._files = [Path(f) for f in files]
 
         self.list = QListWidget()
-        up, down = QPushButton("Move up"), QPushButton("Move down")
+        self.list.setMinimumHeight(200)
+        up, down = QPushButton("\u2191  Move Up"), QPushButton("\u2193  Move Down")
         up.clicked.connect(lambda: self._move(-1))
         down.clicked.connect(lambda: self._move(+1))
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
 
         side = QVBoxLayout()
         side.addWidget(up)
         side.addWidget(down)
         side.addStretch()
-        row = QHBoxLayout()
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.list, 1)
         row.addLayout(side)
-
-        root = QVBoxLayout(self)
-        root.addWidget(QLabel("Files are used from top to bottom."))
-        root.addLayout(row)
-        root.addWidget(buttons)
-        self.resize(420, 320)
+        self.set_body(body)
+        self.resize(500, 400)
         self._refill(0)
 
     def _refill(self, current: int) -> None:
         self.list.clear()
         for p in self._files:
-            item = QListWidgetItem(p.name)
+            item = QListWidgetItem(f"{self.list.count() + 1}.  {p.name}")
             item.setToolTip(str(p))
             self.list.addItem(item)
         self.list.setCurrentRow(current)

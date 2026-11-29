@@ -154,6 +154,12 @@ def _compress_with_pikepdf(
 
         _check_cancelled(reporter)
         _report(reporter, 75, 100, "Optimizing PDF objects...")
+        # A damaged PDF that pikepdf repaired while opening can be missing
+        # /Size in its trailer. Saved with object streams, the result then
+        # cannot be opened again. Any value fixes it: qpdf writes the right
+        # number when it saves.
+        if "/Size" not in pdf.trailer:
+            pdf.trailer.Size = 1
         pdf.save(
             temp_path,
             compress_streams=True,
@@ -163,6 +169,18 @@ def _compress_with_pikepdf(
 
     _check_cancelled(reporter)
     _report(reporter, 90, 100, "Checking compressed output...")
+
+
+def _same_pages(src: Path, result: Path) -> bool:
+    """True if the compressed copy opens and has as many pages as the
+    original. If not, the original is kept instead."""
+    import pikepdf
+
+    try:
+        with pikepdf.open(src) as a, pikepdf.open(result) as b:
+            return len(a.pages) == len(b.pages)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def compress(
@@ -219,7 +237,7 @@ def compress(
             raise RuntimeError("Compression did not produce an output file.")
 
         compressed_size = temp.stat().st_size
-        if compressed_size < source_size:
+        if compressed_size < source_size and _same_pages(src, temp):
             # Atomic replace prevents a partial destination file.
             temp.replace(out)
             _report(

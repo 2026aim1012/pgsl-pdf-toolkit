@@ -21,22 +21,20 @@ from pdf_toolkit.platform_compat import init_platform
 
 init_platform()
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QFontDatabase,
     QIcon,
-    QKeyEvent,
     QKeySequence,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QLabel,
     QLineEdit,
     QMainWindow,
-    QMenu,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -56,6 +54,11 @@ from pdf_toolkit.gui.explorer import ExplorerPanel
 from pdf_toolkit.gui.preview import PreviewPanel
 from pdf_toolkit.gui.session import Session
 from pdf_toolkit.gui.toolkit import Toolkit
+from pdf_toolkit.gui.widgets.dialogs import (
+    ask_save_changes,
+    shortcuts_body,
+    show_message,
+)
 from pdf_toolkit.gui.widgets.status_bar import StatusBarWidget
 
 if TYPE_CHECKING:
@@ -168,13 +171,14 @@ class MainWindow(QMainWindow):
         self.set_dark_mode(saved_dark)
         self._connect_session()
         self._update_window_title()
+        # Ask before opening another file would throw away unsaved changes
+        self.session.confirm_discard = self._confirm_discard_changes
 
     # ── Window Setup ─────────────────────────────────────────────────
 
     def _setup_window(self) -> None:
         self.setWindowTitle(APP_TITLE)
         self.setMinimumSize(960, 540)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         # Restore window geometry (size & position) from QSettings
         self._restore_window_geometry()
@@ -188,7 +192,6 @@ class MainWindow(QMainWindow):
 
     def _build_layout(self) -> None:
         central_container = QWidget(self)
-        central_container.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setCentralWidget(central_container)
 
         root_layout = QVBoxLayout(central_container)
@@ -237,7 +240,9 @@ class MainWindow(QMainWindow):
 
     def _create_menus(self) -> None:
         menubar = self.menuBar()
-        menubar.setNativeMenuBar(False)
+        # macOS: menus live in the bar at the top of the screen, like every
+        # other Mac app. Windows/Linux: the usual menu bar inside the window.
+        menubar.setNativeMenuBar(sys.platform == "darwin")
 
         # ── File Menu ──
         file_menu = menubar.addMenu("&File")
@@ -366,15 +371,10 @@ class MainWindow(QMainWindow):
         self.act_about.triggered.connect(self._show_about_dialog)
         help_menu.addAction(self.act_about)
 
-        # Store app menus and ensure only one menu is ever shown at a time
+        # Qt opens and closes these menus itself. Hiding them by hand (as an
+        # earlier version did) confused the menu bar and left menus stuck on
+        # the screen, so nothing here touches them.
         self._app_menus = [file_menu, edit_menu, view_menu, help_menu]
-        for m in self._app_menus:
-            m.aboutToShow.connect(
-                lambda current=m: [
-                    other.hide() for other in self._app_menus if other is not current
-                ]
-            )
-            m.installEventFilter(self)
 
         # ── Corner Widget: Dark/Light Mode Switch Button ──
         self.theme_btn = QPushButton("Dark Mode", self)
@@ -384,11 +384,18 @@ class MainWindow(QMainWindow):
         self.theme_btn.setToolTip("Switch to dark appearance (Ctrl+D)")
         self.theme_btn.setAccessibleName("Toggle light or dark appearance")
         self.theme_btn.clicked.connect(self.toggle_theme)
-        menubar.setCornerWidget(self.theme_btn, Qt.Corner.TopRightCorner)
+        if menubar.isNativeMenuBar():
+            # The Mac menu bar has no room for buttons: put it in the status
+            # bar, made a little taller so the button fits without clipping
+            self.status_bar_widget.setFixedHeight(46)
+            self.status_bar_widget.layout().addWidget(self.theme_btn)
+        else:
+            menubar.setCornerWidget(self.theme_btn, Qt.Corner.TopRightCorner)
 
     # ── Session Connections ──────────────────────────────────────────
 
     def _connect_session(self) -> None:
+        self.toolkit_panel.requestStatus.connect(self.session.statusMessage.emit)
         self.session.documentChanged.connect(self._on_document_changed)
         self.session.modifiedChanged.connect(self._on_modified_changed)
         self.session.undoAvailable.connect(self.act_undo.setEnabled)
@@ -469,23 +476,31 @@ class MainWindow(QMainWindow):
         if dest:
             self.session.save_as(dest)
 
+    def _confirm_discard_changes(self) -> bool:
+        """Before another file replaces the open one: Save, Discard or Cancel.
+        Returns True when it is fine to go ahead."""
+        choice = ask_save_changes(self, self._document_name(), "opening another file")
+        if choice == "cancel":
+            return False
+        if choice == "save":
+            self._on_save()
+            return not self.session.modified  # only go ahead if it was saved
+        return True
+
+    def _document_name(self) -> str:
+        return self.session.source.name if self.session.source else "Untitled.pdf"
+
     def _on_close_document(self) -> None:
         if not self.session.has_document:
             return
         if self.session.modified:
-            reply = QMessageBox.question(
-                self,
-                "Unsaved Changes",
-                "The active document has unsaved edits.\nDo you want to save before closing?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save,
-            )
-            if reply == QMessageBox.StandardButton.Save:
-                self._on_save()
-            elif reply == QMessageBox.StandardButton.Cancel:
+            choice = ask_save_changes(self, self._document_name(), "closing it")
+            if choice == "cancel":
                 return
+            if choice == "save":
+                self._on_save()
+                if self.session.modified:  # saving failed or was cancelled
+                    return
 
         self.session.close()
 
@@ -496,103 +511,96 @@ class MainWindow(QMainWindow):
     # ── Dialogs ──────────────────────────────────────────────────────
 
     def _show_shortcuts_dialog(self) -> None:
-        msg = (
-            "<h3>Keyboard Shortcuts</h3>"
-            "<table cellpadding='4' cellspacing='2'>"
-            "<tr><th align='left'>Shortcut</th><th align='left'>Action</th></tr>"
-            "<tr><td><b>Ctrl + O</b></td><td>Open PDF document</td></tr>"
-            "<tr><td><b>Ctrl + Shift + O</b></td><td>Open folder in explorer</td></tr>"
-            "<tr><td><b>Ctrl + S</b></td><td>Save document</td></tr>"
-            "<tr><td><b>Ctrl + Shift + S</b></td><td>Save document as...</td></tr>"
-            "<tr><td><b>Ctrl + W</b></td><td>Close current document</td></tr>"
-            "<tr><td><b>Ctrl + Q</b></td><td>Exit application</td></tr>"
-            "<tr><td><b>Ctrl + Z</b></td><td>Undo last operation</td></tr>"
-            "<tr><td><b>Left / Right</b></td><td>Previous / Next page</td></tr>"
-            "<tr><td><b>Page Up / Down</b></td><td>Previous / Next page</td></tr>"
-            "<tr><td><b>Tab / Shift + Tab</b></td><td>Move focus between controls</td></tr>"
-            "<tr><td><b>Space</b></td><td>Toggle selection / Activate focused button</td></tr>"
-            "<tr><td><b>Enter</b></td><td>Open selected file in Explorer</td></tr>"
-            "<tr><td><b>F8</b></td><td>Toggle Explorer panel</td></tr>"
-            "<tr><td><b>F9</b></td><td>Toggle Toolkit panel</td></tr>"
-            "<tr><td><b>Ctrl + 0</b></td><td>Reset panel layout</td></tr>"
-            "<tr><td><b>Ctrl + D</b></td><td>Toggle dark / light appearance mode</td></tr>"
-            "<tr><td><b>Escape</b></td><td>Cancel running operation</td></tr>"
-            "<tr><td><b>F1</b></td><td>Show this keyboard shortcuts guide</td></tr>"
-            "</table>"
+        groups = [
+            (
+                "Files",
+                [
+                    ("Ctrl + O", "Open a PDF"),
+                    ("Ctrl + Shift + O", "Open a folder in the Explorer"),
+                    ("Ctrl + S", "Save"),
+                    ("Ctrl + Shift + S", "Save As\u2026"),
+                    ("Ctrl + W", "Close the document"),
+                    ("Ctrl + Q", "Quit"),
+                ],
+            ),
+            (
+                "Editing",
+                [
+                    ("Ctrl + Z", "Undo the last change"),
+                    ("Escape", "Cancel the running task"),
+                    ("Ctrl + Shift + Left / Right", "Move the selected pages"),
+                ],
+            ),
+            (
+                "Moving around",
+                [
+                    ("Left / Right", "Previous / next page"),
+                    ("Page Up / Page Down", "Previous / next page"),
+                    ("Tab / Shift + Tab", "Next / previous control"),
+                    ("Space", "Select, or press the focused button"),
+                    ("Enter", "Open the selected file in the Explorer"),
+                ],
+            ),
+            (
+                "Window",
+                [
+                    ("F8", "Show or hide the Explorer"),
+                    ("F9", "Show or hide the Toolkit"),
+                    ("Ctrl + 0", "Reset the panel layout"),
+                    ("Ctrl + D", "Dark / light appearance"),
+                    ("F1", "This list"),
+                ],
+            ),
+        ]
+        show_message(
+            self,
+            "info",
+            "Keyboard shortcuts",
+            "Work faster without the mouse.",
+            body=shortcuts_body(groups),
         )
-        QMessageBox.information(self, "Keyboard Shortcuts", msg)
 
     def _show_about_dialog(self) -> None:
-        msg = (
-            "<h3>PGSL PDF Toolkit</h3>"
-            f"<p><b>Version {__version__}</b></p>"
-            "<p>Developed for IIT Ropar Store & Purchase and Student Affairs sections.</p>"
-            "<p>A safe, fully offline desktop application for PDF manipulation:</p>"
-            "<ul>"
-            "<li>Merge, split, reorder, rotate and delete pages</li>"
-            "<li>Image &lt;-&gt; PDF conversions</li>"
-            "<li>Lossless & lossy PDF compression</li>"
-            "<li>Bilingual Latin & Devanagari page numbering</li>"
-            "<li>Completely offline OCR</li>"
-            "<li>Safe multi-step Undo with isolated temporary copies</li>"
+        features = QLabel(
+            "<ul style='margin-left: -20px;'>"
+            "<li>Merge, split, reorder, rotate, insert and delete pages</li>"
+            "<li>Images \u2194 PDF</li>"
+            "<li>Compression that never makes a file bigger</li>"
+            "<li>Watermarks and page numbers in English and Hindi</li>"
+            "<li>Text export and OCR, fully offline</li>"
+            "<li>Undo for every change; your original stays safe</li>"
             "</ul>"
-            "<p><i>Team: Piyush · Harsh · Johan · Chiranton</i></p>"
+            "<p>Made for the IIT Ropar Store &amp; Purchase and Student "
+            "Affairs sections.<br>"
+            "<i>Team: Piyush \u00b7 Harsh \u00b7 Johan \u00b7 Chiranton</i></p>"
         )
-        QMessageBox.about(self, "About PGSL PDF Toolkit", msg)
+        features.setTextFormat(Qt.TextFormat.RichText)
+        features.setWordWrap(True)
+        show_message(
+            self,
+            "info",
+            "PGSL PDF Toolkit",
+            f"Version {__version__} \u00b7 Works fully offline",
+            body=features,
+        )
 
     # ── Lifecycle ────────────────────────────────────────────────────
 
     def _setup_ui_interactions(self) -> None:
-        """Configure button focus policies for clean mouse and keyboard behavior."""
+        """Configure button focus policies for clean mouse and keyboard behavior.
+
+        Windows/Linux: TabFocus = reachable with Tab, but a mouse click does
+        not leave a focus ring behind. macOS skips TabFocus-only buttons when
+        tabbing (unless a hidden system setting is on), which would make the
+        buttons unreachable without a mouse, so there they get StrongFocus.
+        """
+        policy = (
+            Qt.FocusPolicy.StrongFocus
+            if sys.platform == "darwin"
+            else Qt.FocusPolicy.TabFocus
+        )
         for btn in self.findChildren(QPushButton):
-            btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-
-    def _close_all_menus(self) -> None:
-        """Properly dismiss all open menus and reset menubar popup state."""
-        app = QApplication.instance()
-        if hasattr(self, "_app_menus"):
-            for m in self._app_menus:
-                if m.isVisible():
-                    esc_ev = QKeyEvent(
-                        QEvent.Type.KeyPress,
-                        Qt.Key.Key_Escape,
-                        Qt.KeyboardModifier.NoModifier,
-                    )
-                    if app:
-                        app.sendEvent(m, esc_ev)
-                    if m.isVisible():
-                        m.hide()
-
-        mb = self.menuBar()
-        if mb and app:
-            app.sendEvent(mb, QEvent(QEvent.Type.Leave))
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        """Close open menu when mouse moves completely out of menu and menubar range."""
-        if (
-            isinstance(watched, QMenu)
-            and hasattr(self, "_app_menus")
-            and watched in self._app_menus
-            and event.type() == QEvent.Type.MouseMove
-        ):
-            pos = event.globalPosition().toPoint()
-            m_rect = QRect(watched.mapToGlobal(QPoint(0, 0)), watched.size())
-            mb = self.menuBar()
-            mb_rect = QRect(mb.mapToGlobal(QPoint(0, 0)), mb.size()) if mb else QRect()
-            in_menu_zone = (
-                m_rect.contains(pos)
-                or mb_rect.contains(pos)
-                or any(
-                    other.isVisible()
-                    and QRect(other.mapToGlobal(QPoint(0, 0)), other.size()).contains(
-                        pos
-                    )
-                    for other in self._app_menus
-                )
-            )
-            if not in_menu_zone:
-                self._close_all_menus()
-        return super().eventFilter(watched, event)
+            btn.setFocusPolicy(policy)
 
     def mousePressEvent(self, event: Any) -> None:
         """Clicking somewhere empty in the window reverts all active UI states."""
@@ -600,9 +608,7 @@ class MainWindow(QMainWindow):
         super().mousePressEvent(event)
 
     def _revert_ui_state(self) -> None:
-        """Clear keyboard focus and close any open menus."""
-        self._close_all_menus()
-
+        """Clear keyboard focus when clicking an empty part of the window."""
         app = QApplication.instance()
         if app:
             focused = app.focusWidget()
@@ -614,19 +620,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: Any) -> None:
         """Prompt to save if modified, then cleanup temporary session state."""
         if self.session.modified:
-            reply = QMessageBox.question(
-                self,
-                "Unsaved Changes",
-                "You have unsaved changes in your document.\nDo you want to save before exiting?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save,
-            )
-            if reply == QMessageBox.StandardButton.Save:
+            choice = ask_save_changes(self, self._document_name(), "quitting")
+            if choice == "save":
                 self._on_save()
-            elif reply == QMessageBox.StandardButton.Cancel:
-                event.ignore()
+            if choice == "cancel" or (choice == "save" and self.session.modified):
+                event.ignore()  # stay open; nothing is lost
                 return
 
         # Persist window geometry and splitter sizes

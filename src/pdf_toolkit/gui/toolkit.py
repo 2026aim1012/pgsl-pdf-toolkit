@@ -30,29 +30,117 @@ by session.py.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
-from PySide6.QtCore import Qt, Signal
+
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from pdf_toolkit.core.page_ops import parse_split_points, split_ranges
+from pdf_toolkit.gui.widgets.dialogs import (
+    Choice,
+    ask,
+    page_text,
+    show_files_saved,
+    show_message,
+    show_text,
+)
+
 Operation = Callable[..., Any]
+
+# The five groups of tools, shown as big buttons at the top of the panel:
+# (button text, what it is for - read out by screen readers and shown on hover)
+CATEGORIES = [
+    ("Pages", "Rotate, reorder, delete, insert, split and merge pages"),
+    ("Compress", "Make the PDF file smaller"),
+    ("Convert", "Turn images into a PDF, or PDF pages into images"),
+    ("Stamp", "Add page numbers or a watermark"),
+    ("Text", "Read the text in a PDF, even a scanned one"),
+]
+OPEN_KEY = "\u2318O" if sys.platform == "darwin" else "Ctrl+O"
+
+
+def _is_plain_sentence(message: str) -> bool:
+    """True for a short, one-line message written for people, e.g.
+    "At least 2 files required to merge." Program errors (with file paths,
+    brackets or code names) are not shown as they are."""
+    return (
+        0 < len(message) <= 160
+        and "\n" not in message
+        and message.endswith(".")
+        and message[0].isupper()
+        and not any(ch in message for ch in "/\\()[]{}<>_=")
+    )
+
+
+def friendly_error(raw: str) -> tuple[str, str]:
+    """Turn an error from the engines into a (title, message) people can
+    act on. Program details stay out; they go under "technical details"."""
+    lower = raw.lower()
+    if "permission" in lower or "access is denied" in lower:
+        return (
+            "Access denied",
+            (
+                "The file could not be changed. Check that you have permission "
+                "and that it is not open in another app."
+            ),
+        )
+    if "no space" in lower or "disk full" in lower:
+        return (
+            "Not enough disk space",
+            "There is not enough free space to finish this task.",
+        )
+    if "password" in lower or "encrypted" in lower:
+        return (
+            "This PDF is locked",
+            "This PDF is password-protected. Unlock it before trying again.",
+        )
+    if "not found" in lower or "no such file" in lower:
+        return (
+            "File not found",
+            "The file could not be found. It may have been moved or deleted.",
+        )
+    damaged = (
+        "invalid pdf",
+        "malformed",
+        "damaged",
+        "data format error",
+        "trailer dictionary",
+        "not a pdf",
+    )
+    if any(word in lower for word in damaged):
+        return (
+            "This PDF can\u2019t be read",
+            "This PDF appears to be damaged or is not a valid PDF file.",
+        )
+    if _is_plain_sentence(raw):
+        # Our own checks explain the problem in a short sentence, such as
+        # "Cannot delete all pages from the document." Show it as it is.
+        return "Can\u2019t do that", raw
+    return (
+        "Something went wrong",
+        "The task could not be completed. Please check the file and try again.",
+    )
 
 
 class Toolkit(QWidget):
@@ -105,6 +193,15 @@ class Toolkit(QWidget):
         self.selected_pages: list[int] = []
         self._compression_before_size: int | None = None
         self._compression_pending = False
+        # The control that had keyboard focus when a job started (see
+        # _on_busy_changed); it gets focus back when the job is done.
+        self._focus_to_restore: QWidget | None = None
+        # Set while an insert runs: (working file before, pages before,
+        # 0-based insert position, file name, e.g. "after page 5")
+        self._insert_pending: tuple[Any, int, int, str, str] | None = None
+        # Start pages typed in the Split box, once they are valid (else None)
+        self._split_points: list[int] | None = None
+        self._split_ranges: list[tuple[int, int]] | None = None
 
         self._build_ui()
         self._setup_accessibility()
@@ -115,28 +212,15 @@ class Toolkit(QWidget):
     # UI construction
     # ------------------------------------------------------------------
 
-    def _make_section(self, title: str) -> tuple[QGroupBox, QVBoxLayout]:
-        """Create a checkable section whose contents can be folded away."""
-        section = QGroupBox(title)
-        section.setCheckable(True)
-        section.setChecked(True)
-        section.setToolTip(f"Show or hide the {title.lower()} tools.")
-        layout = QVBoxLayout(section)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
-
-        def set_expanded(expanded: bool, box: QGroupBox = section) -> None:
-            child_layout = box.layout()
-            if child_layout is None:
-                return
-            for index in range(child_layout.count()):
-                item = child_layout.itemAt(index)
-                widget = item.widget()
-                if widget is not None:
-                    widget.setVisible(expanded)
-
-        section.toggled.connect(set_expanded)
-        return section, layout
+    def _show_category(self, index: int) -> None:
+        """Show the tools of one group (0 = Pages ... 4 = Text) and remember it."""
+        for number, section in enumerate(self.sections):
+            section.setVisible(number == index)
+        button = self.category_group.button(index)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
+        self.category_hint.setText(CATEGORIES[index][1] + ".")
+        QSettings("PGSL", "PDF Toolkit").setValue("toolkit_category", index)
 
     def _setup_accessibility(self) -> None:
         """Add tooltips, accessible names, and a predictable tab sequence."""
@@ -162,7 +246,14 @@ class Toolkit(QWidget):
         self.convert_dpi.setAccessibleDescription(
             "Choose the resolution used when rendering PDF pages as images."
         )
-        self.insert_at.setAccessibleName("Insert before page number")
+        self.insert_where.setAccessibleName("Insert before or after")
+        self.split_starts.setAccessibleName("Pages where new files start")
+        self.split_starts.setAccessibleDescription(
+            "Page numbers separated by commas, for example 4, 9"
+        )
+        self.split_preview.setAccessibleName("Split result")
+        self.split_button.setAccessibleName("Split into files")
+        self.insert_at.setAccessibleName("Page number to insert at")
         self.number_start.setAccessibleName("First page number to print")
         self.number_start_page.setAccessibleName("Document page where numbering starts")
         self.watermark_opacity.setAccessibleName("Watermark opacity percentage")
@@ -171,15 +262,36 @@ class Toolkit(QWidget):
         # Controls in visual top-to-bottom order. setTabOrder() establishes
         # an explicit chain instead of relying on widget construction order.
         order = [
-            self.scope_combo, self.rotate_angle, self.rotate_button,
-            self.reverse_button, self.delete_button, self.merge_button,
-            self.insert_pick_button, self.insert_at, self.insert_button,
-            self.number_position, self.number_start, self.number_start_page,
-            self.number_numerals, self.number_button, self.undo_button,
-            self.compress_quality, self.compress_button,
-            self.images_to_pdf_button, self.pdf_to_images_button, self.convert_dpi,
-            self.watermark_text, self.watermark_opacity, self.watermark_rotation,
-            self.watermark_button, self.ocr_button, self.export_text_button,
+            *self.category_group.buttons(),
+            self.scope_combo,
+            self.rotate_angle,
+            self.rotate_button,
+            self.reverse_button,
+            self.delete_button,
+            self.merge_button,
+            self.insert_pick_button,
+            self.insert_where,
+            self.insert_at,
+            self.insert_button,
+            self.split_starts,
+            self.split_button,
+            self.number_position,
+            self.number_start,
+            self.number_start_page,
+            self.number_numerals,
+            self.number_button,
+            self.undo_button,
+            self.compress_quality,
+            self.compress_button,
+            self.images_to_pdf_button,
+            self.pdf_to_images_button,
+            self.convert_dpi,
+            self.watermark_text,
+            self.watermark_opacity,
+            self.watermark_rotation,
+            self.watermark_button,
+            self.ocr_button,
+            self.export_text_button,
         ]
         for first, second in pairwise(order):
             QWidget.setTabOrder(first, second)
@@ -196,56 +308,79 @@ class Toolkit(QWidget):
         title.setStyleSheet("font-size: 18px; font-weight: bold; padding-bottom: 4px;")
         root.addWidget(title)
 
-        # Use tabs instead of a single tall, scrollable list. The Pages
-        # category has its own compact sub-tabs because it contains the
-        # largest number of controls.
-        self.category_tabs = QTabWidget()
-        self.category_tabs.setDocumentMode(True)
-        root.addWidget(self.category_tabs, 1)
+        # Shown while no PDF is open, so nobody wonders why the buttons are grey
+        self.start_hint = QLabel(
+            "Open a PDF to start.\n"
+            "Click \u201cOpen folder\u2026\u201d on the left and pick a PDF, "
+            f"or press {OPEN_KEY}."
+        )
+        self.start_hint.setObjectName("startHint")
+        self.start_hint.setWordWrap(True)
+        self.start_hint.setAccessibleName("How to start")
+        root.addWidget(self.start_hint)
 
-        self.pages_section = QWidget()
-        pages_root = QVBoxLayout(self.pages_section)
-        pages_root.setContentsMargins(4, 4, 4, 4)
-        pages_root.setSpacing(6)
+        # Big category buttons that are always visible: no hidden dropdowns,
+        # no tabs with cut-off names. Exactly one is chosen at a time.
+        self.category_group = QButtonGroup(self)
+        self.category_group.setExclusive(True)
+        category_grid = QGridLayout()
+        category_grid.setSpacing(6)
+        for index, (name, purpose) in enumerate(CATEGORIES):
+            button = QPushButton(name)
+            button.setObjectName("categoryButton")
+            button.setCheckable(True)
+            button.setMinimumHeight(40)
+            button.setToolTip(purpose)
+            button.setAccessibleName(f"{name} tools")
+            button.setAccessibleDescription(purpose)
+            self.category_group.addButton(button, index)
+            category_grid.addWidget(button, index // 3, index % 3)
+        root.addLayout(category_grid)
 
-        self.pages_tabs = QTabWidget()
-        self.pages_tabs.setDocumentMode(True)
-        pages_root.addWidget(self.pages_tabs)
+        # One sentence saying what the chosen group does
+        self.category_hint = QLabel()
+        self.category_hint.setObjectName("hint")
+        self.category_hint.setWordWrap(True)
+        root.addWidget(self.category_hint)
 
-        pages_arrange = QWidget()
-        self.pages_layout = QVBoxLayout(pages_arrange)
-        self.pages_layout.setContentsMargins(2, 2, 2, 2)
-        self.pages_layout.setSpacing(6)
-        self.pages_tabs.addTab(pages_arrange, "Arrange & edit")
+        # The tools of the chosen group, in one column that scrolls, so no
+        # control is ever cut off on a small screen or with large text.
+        sections = QWidget()
+        sections_layout = QVBoxLayout(sections)
+        sections_layout.setContentsMargins(0, 0, 4, 0)
+        sections_layout.setSpacing(0)
+        self.sections: list[QWidget] = []
+        layouts: list[QVBoxLayout] = []
+        for _name, _purpose in CATEGORIES:
+            section = QWidget()
+            section_layout = QVBoxLayout(section)
+            section_layout.setContentsMargins(0, 0, 0, 0)
+            section_layout.setSpacing(8)
+            sections_layout.addWidget(section)
+            self.sections.append(section)
+            layouts.append(section_layout)
+        sections_layout.addStretch(1)
 
-        pages_insert = QWidget()
-        self.insert_tab_layout = QVBoxLayout(pages_insert)
-        self.insert_tab_layout.setContentsMargins(2, 2, 2, 2)
-        self.insert_tab_layout.setSpacing(6)
-        self.pages_tabs.addTab(pages_insert, "Insert")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(sections)
+        root.addWidget(scroll, 1)
 
-        pages_numbers = QWidget()
-        self.numbers_tab_layout = QVBoxLayout(pages_numbers)
-        self.numbers_tab_layout.setContentsMargins(2, 2, 2, 2)
-        self.numbers_tab_layout.setSpacing(6)
-        self.pages_tabs.addTab(pages_numbers, "Page numbers")
+        # Where each tool goes (names kept from the earlier tab layout)
+        self.pages_layout = layouts[0]
+        self.insert_tab_layout = layouts[0]
+        self.optimise_layout = layouts[1]
+        self.convert_layout = layouts[2]
+        self.numbers_tab_layout = layouts[3]
+        self.stamp_layout = layouts[3]
+        self.text_layout = layouts[4]
+        # Undo is always visible at the bottom, whatever group is chosen
+        self.history_tab_layout = QVBoxLayout()
+        root.addLayout(self.history_tab_layout)
 
-        pages_history = QWidget()
-        self.history_tab_layout = QVBoxLayout(pages_history)
-        self.history_tab_layout.setContentsMargins(2, 2, 2, 2)
-        self.history_tab_layout.setSpacing(6)
-        self.pages_tabs.addTab(pages_history, "History")
-
-        self.optimise_section, self.optimise_layout = self._make_section("Optimise")
-        self.convert_section, self.convert_layout = self._make_section("Convert")
-        self.stamp_section, self.stamp_layout = self._make_section("Stamp")
-        self.text_section, self.text_layout = self._make_section("Text")
-
-        self.category_tabs.addTab(self.pages_section, "Pages")
-        self.category_tabs.addTab(self.optimise_section, "Optimise")
-        self.category_tabs.addTab(self.convert_section, "Convert")
-        self.category_tabs.addTab(self.stamp_section, "Stamp")
-        self.category_tabs.addTab(self.text_section, "Text")
+        self.category_group.idClicked.connect(self._show_category)
 
         # --------------------------------------------------------------
         # Page scope
@@ -414,17 +549,62 @@ class Toolkit(QWidget):
         self.insert_path_label.setWordWrap(True)
         self.insert_pick_button = QPushButton("Choose PDF to insert")
         self.insert_pick_button.clicked.connect(self._choose_insert_pdf)
+        # "Before / After page" and the page number are two separate fields
+        self.insert_where = QComboBox()
+        self.insert_where.addItem("Before page", "before")
+        self.insert_where.addItem("After page", "after")
+        self.insert_where.setCurrentIndex(1)  # adding at the end is most common
         self.insert_at = QSpinBox()
         self.insert_at.setRange(1, 1)
-        self.insert_at.setPrefix("Before page ")
+        self.insert_at.setMinimumWidth(72)
+        self.insert_at.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        insert_position = QHBoxLayout()
+        insert_position.setSpacing(8)
+        insert_position.addWidget(self.insert_where, 1)
+        insert_position.addWidget(self.insert_at)
         self.insert_button = QPushButton("Insert Pages")
         self.insert_button.clicked.connect(self._insert_pages)
 
         insert_layout.addRow(self.insert_pick_button)
         insert_layout.addRow("Selected file:", self.insert_path_label)
-        insert_layout.addRow("Position:", self.insert_at)
+        insert_layout.addRow("Position:", insert_position)
         insert_layout.addRow(self.insert_button)
         self.insert_tab_layout.addWidget(insert_group)
+
+        # --------------------------------------------------------------
+        # Split PDF: one PDF -> several files, cut at the pages typed
+        # --------------------------------------------------------------
+
+        split_group = QGroupBox("Split PDF")
+        split_layout = QVBoxLayout(split_group)
+        split_layout.setSpacing(8)
+
+        split_help = QLabel(
+            "Type the pages where each new file should start. Each file runs "
+            "up to the page before the next one."
+        )
+        split_help.setObjectName("hint")
+        split_help.setWordWrap(True)
+
+        self.split_starts = QLineEdit()
+        self.split_starts.setPlaceholderText("e.g. 4, 9")
+        self.split_starts.textChanged.connect(self._on_split_text_changed)
+        self.split_starts.returnPressed.connect(self._split)
+        split_row = QFormLayout()
+        split_row.addRow("New file at page:", self.split_starts)
+
+        # Says exactly which files will be made, or what is wrong, as you type
+        self.split_preview = QLabel("Open a PDF first.")
+        self.split_preview.setWordWrap(True)
+
+        self.split_button = QPushButton("Split into Files\u2026")
+        self.split_button.clicked.connect(self._split)
+
+        split_layout.addWidget(split_help)
+        split_layout.addLayout(split_row)
+        split_layout.addWidget(self.split_preview)
+        split_layout.addWidget(self.split_button)
+        self.insert_tab_layout.addWidget(split_group)
 
         # --------------------------------------------------------------
         # Page numbers
@@ -541,26 +721,44 @@ class Toolkit(QWidget):
 
         self.history_tab_layout.addWidget(undo_group)
 
-        for page_layout in (
-            self.pages_layout, self.insert_tab_layout,
-            self.numbers_tab_layout, self.history_tab_layout,
-        ):
-            page_layout.addStretch(1)
+        # Open on the group used last time (Pages the first time)
+        saved = QSettings("PGSL", "PDF Toolkit").value("toolkit_category", 0)
+        try:
+            saved = int(saved)
+        except (TypeError, ValueError):
+            saved = 0
+        self._show_category(saved if 0 <= saved < len(CATEGORIES) else 0)
 
         # Helpful descriptions for fields whose labels alone are ambiguous.
-        self.scope_combo.setToolTip("Choose whether page operations affect the whole PDF, the current page, or preview-selected pages.")
+        self.scope_combo.setToolTip(
+            "Choose whether page operations affect the whole PDF, the current page, or preview-selected pages."
+        )
         self.rotate_angle.setToolTip("Choose the clockwise rotation angle.")
-        self.compress_quality.setToolTip("Set the requested compression quality. Higher values preserve more detail.")
-        self.convert_dpi.setToolTip("Set the image resolution in dots per inch (DPI). Higher values create larger images.")
-        self.insert_at.setToolTip("Choose the page number before which the selected PDF will be inserted.")
-        self.number_position.setToolTip("Choose where page numbers appear on each page.")
-        self.number_start.setToolTip("Choose the number printed on the first numbered page.")
-        self.number_start_page.setToolTip("Choose which document page receives the first page number.")
-        self.number_numerals.setToolTip("Choose the numeral style used for page numbers.")
+        self.compress_quality.setToolTip(
+            "Set the requested compression quality. Higher values preserve more detail."
+        )
+        self.convert_dpi.setToolTip(
+            "Set the image resolution in dots per inch (DPI). Higher values create larger images."
+        )
+        self.insert_where.setToolTip(
+            "Put the new pages before or after the page number on the right."
+        )
+        self.insert_at.setToolTip("The page the new pages go before or after.")
+        self.number_position.setToolTip(
+            "Choose where page numbers appear on each page."
+        )
+        self.number_start.setToolTip(
+            "Choose the number printed on the first numbered page."
+        )
+        self.number_start_page.setToolTip(
+            "Choose which document page receives the first page number."
+        )
+        self.number_numerals.setToolTip(
+            "Choose the numeral style used for page numbers."
+        )
         self.watermark_text.setToolTip("Enter the text to place over the PDF pages.")
         self.watermark_opacity.setToolTip("Choose how visible the watermark will be.")
         self.watermark_rotation.setToolTip("Choose the angle of the watermark.")
-
 
     # ------------------------------------------------------------------
     # Session connections
@@ -582,8 +780,26 @@ class Toolkit(QWidget):
     # ------------------------------------------------------------------
 
     def _on_busy_changed(self, busy: bool) -> None:
-        """Enable/disable controls while a background operation runs."""
+        """Enable/disable controls while a background operation runs.
+
+        If the focused control (say the Rotate button just clicked) is about
+        to be greyed out, Qt would move focus to the next control and the
+        scroll area would jump to show it, often all the way to the bottom.
+        So focus is parked on the chosen category button at the top (outside
+        the scroll area) during the job, then handed back afterwards.
+        """
+        if busy:
+            focused = QApplication.focusWidget()
+            if focused is not None and self.isAncestorOf(focused):
+                self._focus_to_restore = focused
+                parking = self.category_group.checkedButton()
+                if parking is not None:
+                    parking.setFocus(Qt.FocusReason.OtherFocusReason)
         self._refresh_ui()
+        if not busy and self._focus_to_restore is not None:
+            widget, self._focus_to_restore = self._focus_to_restore, None
+            if widget.isEnabled() and widget.isVisible():
+                widget.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_undo_available(self, available: bool) -> None:
         """Update Undo button state."""
@@ -591,12 +807,19 @@ class Toolkit(QWidget):
 
     def _on_page_count_changed(self, count: int) -> None:
         """Receive page count from Session."""
+        newly_opened = self.page_count == 0 and count > 0
         self.page_count = count
+        if newly_opened:
+            self.insert_at.setMaximum(count)
+            self.insert_at.setValue(count)  # "After page <last>" by default
         self._update_page_info()
+        self._update_split_preview()
         self._refresh_ui()
 
     def _on_document_changed(self, path: Path | None) -> None:
-        """Update before/after size feedback when compression completes."""
+        """Feedback after an insert or a compression finishes."""
+        if self._insert_pending is not None and path is not None:
+            self._report_insert()
         if not self._compression_pending:
             return
         self._compression_pending = False
@@ -619,28 +842,36 @@ class Toolkit(QWidget):
                 "Compression did not reduce the file size; the original size was retained."
             )
 
+    def _report_insert(self) -> None:
+        """Say how many pages were inserted and jump to the first of them."""
+        old_file, before, at, name, place = self._insert_pending
+        self._insert_pending = None
+        # Only if this new document really is the insert's result (and not,
+        # say, another file opened after the insert was cancelled)
+        undo_stack = getattr(self.session, "undo_stack", [])
+        if not undo_stack or undo_stack[-1] != old_file:
+            return
+        added = self.session.page_count - before
+        if added <= 0:
+            return
+        pages = "1 page" if added == 1 else f"{added} pages"
+        self.requestStatus.emit(
+            f"Inserted {pages} from {name} {place} "
+            f"(now {self.session.page_count} pages)."
+        )
+        # A moment later, after every panel has loaded the new file
+        QTimer.singleShot(0, lambda: self.session.set_page(at))
+
     def _on_operation_error(self, message: str) -> None:
         """Show a short, plain-language explanation when an operation fails."""
+        self._insert_pending = None
         if self._compression_pending:
             self._compression_pending = False
             self.compress_size_label.setText("Compression did not finish.")
 
         raw = str(message or "").strip()
-        lower = raw.lower()
-        if "permission" in lower or "access is denied" in lower:
-            friendly = "The file could not be changed because access was denied. Check that you have permission and that it is not open in another app."
-        elif "no space" in lower or "disk full" in lower:
-            friendly = "There is not enough free space to finish this task."
-        elif "password" in lower or "encrypted" in lower:
-            friendly = "This PDF is password-protected. Unlock it before trying again."
-        elif "not found" in lower or "no such file" in lower:
-            friendly = "The file could not be found. It may have been moved or deleted."
-        elif "invalid pdf" in lower or "malformed" in lower or "damaged" in lower:
-            friendly = "This PDF appears to be damaged or is not a valid PDF file."
-        else:
-            # Avoid dumping tracebacks or implementation details into the UI.
-            friendly = "The task could not be completed. Please check the file and try again."
-        self._show_warning("Could not complete the task", friendly)
+        title, friendly = friendly_error(raw)
+        self._show_error(title, friendly, details=raw if raw != friendly else "")
 
     def _on_picked_files_changed(self, files: list[Path]) -> None:
         """Receive Explorer's picked-file list."""
@@ -677,6 +908,7 @@ class Toolkit(QWidget):
 
         busy = bool(self.session.busy)
         has_document = bool(self.session.has_document)
+        self.start_hint.setVisible(not has_document)
 
         has_selection = len(self.selected_pages) > 0
         pdfs = [p for p in self.picked_files if p.suffix.lower() == ".pdf"]
@@ -733,6 +965,14 @@ class Toolkit(QWidget):
         )
         self.insert_pick_button.setEnabled(not busy)
         self.insert_at.setEnabled(has_document and not busy)
+        self.insert_where.setEnabled(has_document and not busy)
+        self.split_starts.setEnabled(has_document and not busy)
+        self.split_button.setEnabled(
+            has_document
+            and not busy
+            and bool(self._split_points)
+            and self._has_operation("split")
+        )
         self.insert_button.setEnabled(
             has_document
             and not busy
@@ -742,36 +982,103 @@ class Toolkit(QWidget):
         self.number_button.setEnabled(
             has_document and not busy and self._has_operation("page_numbers")
         )
-        self.insert_at.setMaximum(max(1, self.page_count + 1))
+        self.insert_at.setMaximum(max(1, self.page_count))
         self.number_start_page.setMaximum(max(1, self.page_count))
 
         # Undo has its own Session signal, but busy still takes precedence.
         self.undo_button.setEnabled(not busy and bool(self.session.can_undo))
-        self._refresh_button_tooltips(busy, has_document, has_selection, has_merge_files)
+        self._refresh_button_tooltips(
+            busy, has_document, has_selection, has_merge_files
+        )
 
     def _refresh_button_tooltips(
         self, busy: bool, has_document: bool, has_selection: bool, has_merge_files: bool
     ) -> None:
         """Explain both the purpose and disabled reason for every action."""
         states = {
-            self.rotate_button: ("Rotate pages by the selected angle.", has_document and self._has_operation("rotate"), "Open a PDF first, or this tool is not available."),
-            self.reverse_button: ("Reverse the page order in the open PDF.", has_document and self._has_operation("reverse"), "Open a PDF first, or this tool is not available."),
-            self.delete_button: ("Delete pages selected in the preview.", has_selection and self._has_operation("delete"), "Select pages in the preview first, or this tool is not available."),
-            self.merge_button: ("Merge the PDFs selected in Explorer.", has_merge_files and has_document and self._has_operation("merge"), "Open a PDF and select at least two PDFs in Explorer; this tool must also be available."),
-            self.compress_button: ("Reduce the size of the open PDF.", has_document and self._has_operation("compress"), "Open a PDF first, or this tool is not available."),
-            self.images_to_pdf_button: ("Create a PDF from selected image files.", self._has_operation("images_to_pdf"), "Image-to-PDF conversion is not available."),
-            self.pdf_to_images_button: ("Save each page of the open PDF as an image.", has_document and self._has_operation("pdf_to_images"), "Open a PDF first, or this tool is not available."),
-            self.insert_pick_button: ("Choose another PDF whose pages will be inserted.", True, ""),
-            self.insert_button: ("Insert the chosen PDF before the selected page.", bool(self.insert_path_label.property("insert_path")) and has_document, "Choose an insert PDF and open a document first."),
-            self.number_button: ("Add page numbers to the open PDF.", has_document and self._has_operation("page_numbers"), "Open a PDF first, or this tool is not available."),
-            self.watermark_button: ("Apply the watermark text to the open PDF.", has_document and bool(self.watermark_text.text().strip()) and self._has_operation("watermark"), "Open a PDF, enter watermark text, and make sure this tool is available."),
-            self.ocr_button: ("Recognise text in the open PDF.", has_document and self._has_operation("ocr"), "Open a PDF first, or this tool is not available."),
-            self.export_text_button: ("Extract text from the open PDF.", has_document and self._has_operation("export_text"), "Open a PDF first, or this tool is not available."),
-            self.undo_button: ("Undo the most recent document change.", bool(self.session.can_undo), "There is no operation to undo."),
+            self.rotate_button: (
+                "Rotate pages by the selected angle.",
+                has_document and self._has_operation("rotate"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.reverse_button: (
+                "Reverse the page order in the open PDF.",
+                has_document and self._has_operation("reverse"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.delete_button: (
+                "Delete pages selected in the preview.",
+                has_selection and self._has_operation("delete"),
+                "Select pages in the preview first, or this tool is not available.",
+            ),
+            self.merge_button: (
+                "Merge the PDFs selected in Explorer.",
+                has_merge_files and has_document and self._has_operation("merge"),
+                "Open a PDF and select at least two PDFs in Explorer; this tool must also be available.",
+            ),
+            self.compress_button: (
+                "Reduce the size of the open PDF.",
+                has_document and self._has_operation("compress"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.images_to_pdf_button: (
+                "Create a PDF from selected image files.",
+                self._has_operation("images_to_pdf"),
+                "Image-to-PDF conversion is not available.",
+            ),
+            self.pdf_to_images_button: (
+                "Save each page of the open PDF as an image.",
+                has_document and self._has_operation("pdf_to_images"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.insert_pick_button: (
+                "Choose another PDF whose pages will be inserted.",
+                True,
+                "",
+            ),
+            self.insert_button: (
+                "Insert the chosen PDF before or after the chosen page.",
+                bool(self.insert_path_label.property("insert_path")) and has_document,
+                "Choose an insert PDF and open a document first.",
+            ),
+            self.split_button: (
+                "Save the open PDF as separate files, cut at the pages typed above.",
+                has_document and bool(self._split_points),
+                "Open a PDF and type the pages where new files should start.",
+            ),
+            self.number_button: (
+                "Add page numbers to the open PDF.",
+                has_document and self._has_operation("page_numbers"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.watermark_button: (
+                "Apply the watermark text to the open PDF.",
+                has_document
+                and bool(self.watermark_text.text().strip())
+                and self._has_operation("watermark"),
+                "Open a PDF, enter watermark text, and make sure this tool is available.",
+            ),
+            self.ocr_button: (
+                "Recognise text in the open PDF.",
+                has_document and self._has_operation("ocr"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.export_text_button: (
+                "Extract text from the open PDF.",
+                has_document and self._has_operation("export_text"),
+                "Open a PDF first, or this tool is not available.",
+            ),
+            self.undo_button: (
+                "Undo the most recent document change.",
+                bool(self.session.can_undo),
+                "There is no operation to undo.",
+            ),
         }
         for button, (purpose, prerequisite, reason) in states.items():
             if busy:
-                button.setToolTip(f"{purpose} Temporarily unavailable while another task is running.")
+                button.setToolTip(
+                    f"{purpose} Temporarily unavailable while another task is running."
+                )
             elif not prerequisite:
                 button.setToolTip(f"{purpose} {reason}")
             elif not button.isEnabled():
@@ -874,7 +1181,7 @@ class Toolkit(QWidget):
         self._refresh_ui()
 
     def _insert_pages(self) -> None:
-        """Insert pages from the chosen PDF before the selected page."""
+        """Insert pages from the chosen PDF before or after the chosen page."""
         operation = self.operations.get("insert")
         raw_path = self.insert_path_label.property("insert_path")
         if not callable(operation) or not raw_path:
@@ -883,14 +1190,27 @@ class Toolkit(QWidget):
         if not insert_path.is_file():
             self._show_warning("Insert Pages", "The selected PDF no longer exists.")
             return
-        # The UI is 1-based; the page operation contract uses zero-based indices.
-        at = self.insert_at.value() - 1
-        self.session.apply(
+        # The UI counts pages from 1; the engine wants the 0-based position
+        # the first new page will have: before page n = n - 1, after page n = n.
+        page = self.insert_at.value()
+        where = self.insert_where.currentData()
+        at = page - 1 if where == "before" else page
+        place = f"{where} page {page}"
+        self._insert_pending = (
+            self.session.current,
+            self.session.page_count,
+            at,
+            insert_path.name,
+            place,
+        )
+        started = self.session.apply(
             operation,
-            description=f"Inserting pages before page {self.insert_at.value()}...",
+            description=f"Inserting pages {place}...",
             insert_path=insert_path,
             at=at,
         )
+        if not started:
+            self._insert_pending = None
 
     def _page_numbers(self) -> None:
         """Apply page numbers with the chosen placement and numeral system."""
@@ -946,6 +1266,82 @@ class Toolkit(QWidget):
                 "Images to PDF", "Conversion finished, but no output PDF was found."
             )
 
+    # ----- Split PDF -----
+
+    def _on_split_text_changed(self, _text: str) -> None:
+        self._update_split_preview()
+        self._refresh_ui()
+
+    def _update_split_preview(self) -> None:
+        """Check the typed pages and say which files Split will make."""
+        self._split_points = None
+        if self.page_count <= 0:
+            self.split_preview.setText("Open a PDF first.")
+            return
+        if self.page_count < 2:
+            self.split_preview.setText("A PDF needs at least 2 pages to be split.")
+            return
+        if not self.split_starts.text().strip():
+            self.split_preview.setText(
+                f"This PDF has {self.page_count} pages. Example: 4, 9 makes "
+                "three files."
+            )
+            return
+        try:
+            points = parse_split_points(self.split_starts.text(), self.page_count)
+        except ValueError as error:
+            self.split_preview.setText(str(error))
+            return
+        self._split_points = points
+        ranges = split_ranges(self.page_count, points)
+        parts = [f"{a}\u2013{b}" if a != b else f"{a}" for a, b in ranges]
+        shown = ", ".join(parts[:6]) + (", \u2026" if len(parts) > 6 else "")
+        self.split_preview.setText(f"Makes {len(ranges)} files: pages {shown}.")
+
+    def _split(self) -> None:
+        """Ask for a folder, then save the parts there in the background."""
+        operation = self.operations.get("split")
+        points = self._split_points
+        if not callable(operation) or not points or not self.session.has_document:
+            return
+        out_dir = QFileDialog.getExistingDirectory(
+            self, "Choose a folder for the split files"
+        )
+        if not out_dir:
+            return
+        source = getattr(self.session, "source", None)
+        stem = Path(source).stem if source else "document"
+        files = len(points) + 1
+        # Remember which pages go in each file, for the "Split complete" window
+        self._split_ranges = split_ranges(self.session.page_count, list(points))
+        self.session.run(
+            operation,
+            on_done=self._split_finished,
+            description=f"Splitting into {files} files...",
+            out_dir=Path(out_dir),
+            starts=list(points),
+            stem=stem,
+        )
+
+    def _split_finished(self, result: Any) -> None:
+        """Say where the new files are."""
+        files = [Path(f) for f in (result or [])]
+        if not files:
+            self._show_warning("Split PDF", "No files were created.")
+            return
+        folder = files[0].parent
+        self.requestStatus.emit(f"Split into {len(files)} files in {folder.name}.")
+        ranges, self._split_ranges = self._split_ranges, None
+        n = len(files)
+        show_files_saved(
+            self,
+            "Split complete",
+            f"{n} new PDF{'s' if n != 1 else ''} saved. The open PDF has not changed.",
+            files,
+            headings=[f"Part {i}" for i in range(1, n + 1)],
+            notes=[page_text(a, b) for a, b in ranges] if ranges else None,
+        )
+
     def _pdf_to_images(self) -> None:
         """Render the open PDF into images in the selected output folder."""
         operation = self.operations.get("pdf_to_images")
@@ -967,10 +1363,20 @@ class Toolkit(QWidget):
 
     def _pdf_to_images_finished(self, result: Any) -> None:
         """Report the number of images created by the conversion engine."""
-        files = list(result or [])
+        files = [Path(f) for f in (result or [])]
         self.requestStatus.emit(f"Created {len(files)} image(s).")
         if not files:
-            self._show_warning("PDF to Images", "No images were created.")
+            self._show_warning("No images were made", "The PDF has no pages to save.")
+            return
+        n = len(files)
+        show_files_saved(
+            self,
+            "Images saved",
+            f"{n} image{'s' if n != 1 else ''} saved, one per page "
+            f"({self.convert_dpi.value()} DPI). The open PDF has not changed.",
+            files,
+            headings=[f"Page {i}" for i in range(1, n + 1)],
+        )
 
     def _rotate(self) -> None:
         """Request a rotate operation from Session."""
@@ -1020,15 +1426,20 @@ class Toolkit(QWidget):
 
         pages = list(self.selected_pages)
 
-        reply = QMessageBox.question(
+        n = len(pages)
+        choice = ask(
             self,
-            "Delete Pages",
-            (f"Delete {len(pages)} selected page{'' if len(pages) == 1 else 's'}?"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            f"Delete {n} page{'' if n == 1 else 's'}?",
+            f"The selected page{' is' if n == 1 else 's are'} removed from the "
+            f"document. You can bring {'it' if n == 1 else 'them'} back with Undo.",
+            [
+                Choice("cancel", "Cancel", "cancel"),
+                Choice("delete", "Delete", "danger"),
+            ],
+            kind="warning",
+            default="cancel",
         )
-
-        if reply != QMessageBox.StandardButton.Yes:
+        if choice != "delete":
             return
 
         self.session.apply(
@@ -1131,7 +1542,7 @@ class Toolkit(QWidget):
 
         # Keep the full result available without imposing a backend
         # result structure on the Session layer.
-        self._show_text_result("OCR Result", text)
+        self._show_text_result("Text found by OCR", text, ocr=True)
 
     def _export_text(self) -> None:
         """Run text extraction/export as a read-only operation."""
@@ -1161,7 +1572,7 @@ class Toolkit(QWidget):
 
         self.requestStatus.emit(f"Text extraction completed ({len(text)} characters).")
 
-        self._show_text_result("Extracted Text", text)
+        self._show_text_result("Text from this PDF", text)
 
     def _undo(self) -> None:
         """Undo the most recent modifying operation."""
@@ -1176,32 +1587,28 @@ class Toolkit(QWidget):
     # ------------------------------------------------------------------
 
     def _show_warning(self, title: str, message: str) -> None:
-        """Display a non-destructive warning."""
-        QMessageBox.warning(
-            self,
-            title,
-            message,
-        )
+        """Something the user should fix first (nothing went wrong)."""
+        show_message(self, "warning", title, message)
 
-    def _show_text_result(self, title: str, text: str) -> None:
-        """
-        Display text returned by a read-only operation.
+    def _show_error(self, title: str, message: str, details: str = "") -> None:
+        """A task failed. `details` (the raw error) is folded away."""
+        show_message(self, "error", title, message, details=details)
 
-        This deliberately uses a simple dialog so Toolkit remains
-        independent of Preview/MainWindow.
-        """
-
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle(title)
-        dialog.setIcon(QMessageBox.Icon.Information)
-        dialog.setText(text[:4000] if text else "(No text returned.)")
-
-        if len(text) > 4000:
-            dialog.setInformativeText(
-                "The result is longer than the preview shown here."
-            )
-
-        dialog.exec()
+    def _show_text_result(self, title: str, text: str, ocr: bool = False) -> None:
+        """Show text from Export Text or OCR, with Copy and Save buttons."""
+        if not text.strip():
+            if ocr:
+                message = "OCR could not find any text on these pages."
+            else:
+                message = (
+                    "This PDF has no text that can be selected. "
+                    "If it is a scanned document, try OCR instead."
+                )
+            show_message(self, "info", "No text found", message)
+            return
+        source = getattr(self.session, "source", None)
+        name = f"{Path(source).stem}.txt" if source else "text.txt"
+        show_text(self, title, text, suggested_name=name)
 
     # ------------------------------------------------------------------
     # Public helper

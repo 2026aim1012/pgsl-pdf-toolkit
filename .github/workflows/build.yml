@@ -11,7 +11,10 @@
 #   - when a version tag like v0.2.0 is pushed: the three apps are also
 #     attached to that GitHub Release
 #
-# The finished apps appear under the run's "Artifacts" (kept 14 days).
+# The finished installers appear under the run's "Artifacts" (kept 14 days):
+#   macOS    PGSL-PDF-Toolkit-<version>-macOS.dmg
+#   Windows  PGSL-PDF-Toolkit-<version>-Windows-Setup.exe (+ a portable zip)
+#   Linux    PGSL-PDF-Toolkit-<version>-Linux.tar.gz
 
 name: Build apps
 
@@ -74,27 +77,60 @@ jobs:
       - name: Check the build
         run: uv run python packaging/check_build.py --run
 
-      # Zip the app so it downloads as one file.
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
-        # ditto keeps the .app's internal links intact; plain zip breaks them
-        run: ditto -c -k --keepParent "dist/PGSL PDF Toolkit.app" PGSL-PDF-Toolkit-macOS.zip
+      # ── Turn the app into something people can install ──────────────
 
-      - name: Package (Windows)
+      # macOS: a .dmg (drag the app onto Applications)
+      - name: Make the installer (macOS)
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/make_dmg.sh
+
+      - name: Check the installer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          DMG=$(ls PGSL-PDF-Toolkit-*-macOS.dmg)
+          hdiutil attach "$DMG" -nobrowse -mountpoint /tmp/pgsl-dmg
+          test -x "/tmp/pgsl-dmg/PGSL PDF Toolkit.app/Contents/MacOS/pgsl-pdf-toolkit"
+          test -L /tmp/pgsl-dmg/Applications
+          hdiutil detach /tmp/pgsl-dmg
+          echo "The dmg has the app and the Applications shortcut."
+
+      # Windows: Setup.exe made with Inno Setup, plus a zip that runs
+      # without installing (for computers where installing is blocked)
+      - name: Make the installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path dist/pgsl-pdf-toolkit -DestinationPath PGSL-PDF-Toolkit-Windows.zip
+        run: |
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$version" packaging\windows\installer.iss
+          Compress-Archive -Path dist/pgsl-pdf-toolkit -DestinationPath "PGSL-PDF-Toolkit-$version-Windows-Portable.zip"
 
+      - name: Check the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem PGSL-PDF-Toolkit-*-Windows-Setup.exe | Select-Object -First 1
+          $target = "$env:RUNNER_TEMP\pgsl-install"
+          Start-Process -FilePath $setup.FullName -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/DIR=$target"
+          if (-not (Test-Path "$target\pgsl-pdf-toolkit.exe")) { throw "The installer did not install the app." }
+          if (-not (Test-Path "$target\unins000.exe")) { throw "No uninstaller was installed." }
+          Write-Output "Installed to $target with an uninstaller."
+
+      # Linux: a .tar.gz (tar keeps the "can run" permission)
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        # tar keeps the "can run" permission on the program file
-        run: tar -czf PGSL-PDF-Toolkit-Linux.tar.gz -C dist pgsl-pdf-toolkit
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -n 1)
+          tar -czf "PGSL-PDF-Toolkit-${VERSION}-Linux.tar.gz" -C dist pgsl-pdf-toolkit
 
       - name: Upload the app
         uses: actions/upload-artifact@v4
         with:
           name: PGSL-PDF-Toolkit-${{ matrix.label }}
           path: |
+            PGSL-PDF-Toolkit-*.dmg
+            PGSL-PDF-Toolkit-*.exe
             PGSL-PDF-Toolkit-*.zip
             PGSL-PDF-Toolkit-*.tar.gz
           retention-days: 14
