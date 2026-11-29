@@ -4,6 +4,7 @@ Unit tests for MainWindow, StatusBarWidget, and GUI integration.
 
 import pikepdf
 
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.main_window import APP_TITLE, MainWindow
 from pdf_toolkit.gui.session import Session
 from pdf_toolkit.gui.widgets.status_bar import StatusBarWidget
@@ -93,9 +94,7 @@ def test_session_navigation_helpers(qapp, tmp_path):
 
 
 def test_main_window_creation(qapp):
-    from PySide6.QtCore import QSettings
-
-    settings = QSettings("PGSL", "PDF Toolkit")
+    settings = app_settings()
     settings.clear()
 
     session = Session()
@@ -197,9 +196,7 @@ def test_ensure_application_fonts(qapp):
 
 
 def test_window_geometry_persistence(qapp):
-    from PySide6.QtCore import QSettings
-
-    settings = QSettings("PGSL", "PDF Toolkit")
+    settings = app_settings()
     settings.clear()
 
     s1 = Session()
@@ -225,9 +222,7 @@ def test_window_geometry_persistence(qapp):
 
 
 def test_dark_mode_toggle(qapp):
-    from PySide6.QtCore import QSettings
-
-    settings = QSettings("PGSL", "PDF Toolkit")
+    settings = app_settings()
     settings.clear()
 
     session = Session()

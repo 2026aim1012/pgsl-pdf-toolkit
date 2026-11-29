@@ -4,10 +4,10 @@ Run with:  uv run pytest tests/unit/test_toolkit_layout.py -v
 """
 
 import pytest
-from PySide6.QtCore import QSettings
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QScrollArea
 
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.main_window import MainWindow
 from pdf_toolkit.gui.preview import PreviewPanel
 from pdf_toolkit.gui.session import Session
@@ -35,7 +35,7 @@ def test_five_category_buttons_with_names(qapp):
 
 
 def test_choosing_a_category_shows_only_its_tools(qapp):
-    settings = QSettings("PGSL", "PDF Toolkit")
+    settings = app_settings()
     saved = settings.value(SETTINGS_KEY)
     session, toolkit = make_toolkit()
 

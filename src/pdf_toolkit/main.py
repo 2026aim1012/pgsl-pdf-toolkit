@@ -14,7 +14,6 @@ from pdf_toolkit.platform_compat import init_platform
 # Ensure platform configuration (e.g., XCB / libxcb-cursor on Linux) runs before Qt initialization
 init_platform()
 
-from PySide6.QtCore import QSettings
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
@@ -23,6 +22,7 @@ _gui_dir = str(Path(__file__).resolve().parent / "gui")
 if _gui_dir not in sys.path:
     sys.path.insert(0, _gui_dir)
 
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.main_window import MainWindow, ensure_application_fonts
 from pdf_toolkit.gui.session import Session
 
@@ -68,7 +68,7 @@ def main() -> None:
     app.setFont(font)
 
     # Apply stylesheet based on persisted theme setting
-    settings = QSettings("PGSL", "PDF Toolkit")
+    settings = app_settings()
     dark_mode = settings.value("dark_mode", False, type=bool)
     stylesheet = load_stylesheet(dark_mode=dark_mode)
     if stylesheet:

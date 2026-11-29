@@ -21,7 +21,7 @@ from pdf_toolkit.platform_compat import init_platform
 
 init_platform()
 
-from PySide6.QtCore import QPoint, QSettings, QSize, Qt
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QFontDatabase,
@@ -50,6 +50,7 @@ if _gui_dir not in sys.path:
     sys.path.insert(0, _gui_dir)
 
 from pdf_toolkit import __version__
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.explorer import ExplorerPanel
 from pdf_toolkit.gui.preview import PreviewPanel
 from pdf_toolkit.gui.session import Session
@@ -160,7 +161,7 @@ class MainWindow(QMainWindow):
             else get_default_registry().bind_session(self.session)
         )
 
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         saved_dark = settings.value("dark_mode", False, type=bool)
         self._dark_mode = False
 
@@ -673,7 +674,7 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         """Persist window geometry and splitter sizes using standard QSettings key."""
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         settings.setValue("geometry", self.saveGeometry())
         settings.setValue("window_size", self.size())
         settings.setValue("window_pos", self.pos())
@@ -685,7 +686,7 @@ class MainWindow(QMainWindow):
 
     def _restore_window_geometry(self) -> None:
         """Restore window geometry and size from QSettings, falling back to default 1280x720."""
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         geo = settings.value("geometry")
         if geo:
             self.restoreGeometry(geo)
@@ -711,7 +712,7 @@ class MainWindow(QMainWindow):
 
     def _restore_splitter_sizes(self) -> None:
         """Restore splitter sizes from QSettings, falling back to default [250, 690, 340]."""
-        settings = QSettings("PGSL", "PDF Toolkit")
+        settings = app_settings()
         saved = settings.value("splitter_sizes")
         if saved and isinstance(saved, list) and len(saved) == 3:
             try:

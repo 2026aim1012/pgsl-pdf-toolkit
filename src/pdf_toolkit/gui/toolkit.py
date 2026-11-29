@@ -36,7 +36,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_toolkit.core.page_ops import parse_split_points, split_ranges
+from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.widgets.dialogs import (
     Choice,
     ask,
@@ -220,7 +221,7 @@ class Toolkit(QWidget):
         if button is not None and not button.isChecked():
             button.setChecked(True)
         self.category_hint.setText(CATEGORIES[index][1] + ".")
-        QSettings("PGSL", "PDF Toolkit").setValue("toolkit_category", index)
+        app_settings().setValue("toolkit_category", index)
 
     def _setup_accessibility(self) -> None:
         """Add tooltips, accessible names, and a predictable tab sequence."""
@@ -722,7 +723,7 @@ class Toolkit(QWidget):
         self.history_tab_layout.addWidget(undo_group)
 
         # Open on the group used last time (Pages the first time)
-        saved = QSettings("PGSL", "PDF Toolkit").value("toolkit_category", 0)
+        saved = app_settings().value("toolkit_category", 0)
         try:
             saved = int(saved)
         except (TypeError, ValueError):
