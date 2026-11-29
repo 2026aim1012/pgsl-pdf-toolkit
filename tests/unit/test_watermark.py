@@ -26,7 +26,7 @@ def covered_fraction(path: Path) -> float:
     doc = pdfium.PdfDocument(str(path))
     image = doc[0].render(scale=0.5).to_pil().convert("L")
     doc.close()
-    pixels = list(image.getdata())
+    pixels = list(image.get_flattened_data())  # getdata() goes in Pillow 14
     return sum(1 for p in pixels if p < 250) / len(pixels)
 
 

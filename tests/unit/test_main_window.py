@@ -310,9 +310,11 @@ def test_ui_interaction_and_focus_revert(qapp):
 
     # 5. Clicking an empty part of the window clears keyboard focus
     window.theme_btn.setFocus()
+    centre = QPointF(window.rect().center())
     press_ev = QMouseEvent(
         QEvent.Type.MouseButtonPress,
-        QPointF(window.rect().center()),
+        centre,
+        QPointF(window.mapToGlobal(centre)),  # the form that is not deprecated
         Qt.MouseButton.LeftButton,
         Qt.MouseButton.LeftButton,
         Qt.KeyboardModifier.NoModifier,
