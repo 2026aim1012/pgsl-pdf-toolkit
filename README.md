@@ -52,6 +52,9 @@ No permission to install? Use `...-Windows-Portable.zip`: unzip it and run
 
 ### Linux
 
+Needs 64-bit Linux with glibc 2.35 or newer: Ubuntu 22.04 or newer, Linux
+Mint 21 or newer (check with `ldd --version`).
+
 1. Download `PGSL-PDF-Toolkit-<version>-Linux.tar.gz`.
 2. Unpack it and start the app:
 

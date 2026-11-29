@@ -3,9 +3,12 @@
 Thank you for testing! The app works fully offline: your files never leave
 your computer.
 
-**Works on:** Windows 10 or 11 (64-bit), and Macs with Apple Silicon
-(M1, M2, M3, M4 or later). To check a Mac: Apple menu → **About This Mac**;
-it should say "Chip: Apple M…".
+**Works on:** Windows 10 or 11 (64-bit); Macs with Apple Silicon
+(M1, M2, M3, M4 or later); and 64-bit Linux with glibc 2.35 or newer, such as
+Ubuntu 22.04 or newer and Linux Mint 21 or newer (Debian 12 and Fedora 36 or
+newer should work too, but have not been tried yet). To check a Mac: Apple
+menu → **About This Mac**; it should say "Chip: Apple M…". To check Linux:
+`ldd --version` shows the glibc version.
 
 ## Install on Windows
 
@@ -50,6 +53,33 @@ xattr -cr "/Applications/PGSL PDF Toolkit.app"
 
 **Uninstall:** drag the app from Applications to the Bin.
 
+## Install on Linux
+
+1. Download **PGSL-PDF-Toolkit-…-Linux.tar.gz** and unpack it where you
+   keep programs, for example your home folder:
+
+   ```bash
+   tar -xzf PGSL-PDF-Toolkit-*-Linux.tar.gz
+   ```
+
+2. Start it: `./pgsl-pdf-toolkit/pgsl-pdf-toolkit` (or double-click
+   `pgsl-pdf-toolkit` in the folder). Keep the whole folder together.
+
+On a desktop that has both Wayland and X11 (most do), the app opens its
+window through X11 (XWayland): that is on purpose, pop-up menus behave better
+there.
+
+If it does not start:
+
+- `version 'GLIBC_2.xx' not found`: this Linux is older than the app
+  supports (see "Works on" above).
+- "xcb-cursor0 or libxcb-cursor0 is needed": install it
+  (`sudo apt install libxcb-cursor0`) and tell us your Linux version; the app
+  brings its own copy, so this should not happen.
+
+**Uninstall:** delete the `pgsl-pdf-toolkit` folder. Settings are in
+`~/.config/PGSL/`.
+
 ## What to try (about 20 minutes)
 
 Use copies of real PDFs you work with, not originals.
@@ -70,7 +100,8 @@ Use copies of real PDFs you work with, not originals.
 
 Send your notes to the team member who gave you the app. Most helpful:
 
-- Your computer (Windows 10/11 or macOS version).
+- Your computer (Windows 10/11, macOS version, or Linux distribution and
+  version).
 - What you tried, what you expected, and what happened instead.
 - A **screenshot** of any error message (click **Show technical details**
   in the error window and include that text too).

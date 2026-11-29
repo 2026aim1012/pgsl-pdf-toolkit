@@ -868,9 +868,14 @@ def estimate_output(operation, kind, size, options, input_bytes) -> int:
 
 
 def folder_bytes(folder: Path) -> int:
+    """Size of the files in `folder`; links are not counted twice."""
     if not folder.exists():
         return 0
-    return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+    return sum(
+        p.stat().st_size
+        for p in folder.rglob("*")
+        if p.is_file() and not p.is_symlink()
+    )
 
 
 def fmt_options(options: dict) -> str:
