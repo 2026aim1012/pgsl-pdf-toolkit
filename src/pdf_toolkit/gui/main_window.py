@@ -622,11 +622,18 @@ class MainWindow(QMainWindow):
         """Prompt to save if modified, then cleanup temporary session state."""
         if self.session.modified:
             choice = ask_save_changes(self, self._document_name(), "quitting")
-            if choice == "save":
-                self._on_save()
-            if choice == "cancel" or (choice == "save" and self.session.modified):
+            if choice == "cancel":
                 event.ignore()  # stay open; nothing is lost
                 return
+            if choice == "save":
+                # Ignored first: if saving fails in any way, even with an
+                # unexpected error, the window stays open and nothing is lost.
+                # (A save error used to escape from here and the app quit.)
+                event.ignore()
+                self._on_save()
+                if self.session.modified:
+                    return
+                event.accept()
 
         # Persist window geometry and splitter sizes
         self._save_settings()

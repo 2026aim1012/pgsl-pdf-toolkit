@@ -61,6 +61,7 @@ Backend Contract with core/:
   - Read-only tools: fn(reporter: Reporter, *args, **kwargs) -> Any
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -336,8 +337,11 @@ class Session(QObject):
             self.errorMessage.emit(f"Could not open {path.name}: {e}")
             return False
 
-        # Reset undo history for the new document
+        # Reset undo history for the new document, and delete the previous
+        # document's temp copy (before, every opened file stayed in the temp
+        # folder until the app was closed).
         self._clear_undo()
+        self._drop_saved_copy()
         self.source = path
         self._saved_copy = work_copy
         self._set_current(work_copy, page_count=pages)
@@ -351,34 +355,60 @@ class Session(QObject):
         return self.save_as(self.source)
 
     def save_as(self, path: Path | str) -> bool:
-        """Save current document to a target file."""
+        """Save current document to a target file. Never raises: a failure
+        is reported with errorMessage and False is returned."""
         if not self.current:
             return False
         target = Path(path)
+        # Saving onto a shortcut (symbolic link) updates the file it points
+        # to and keeps the shortcut. Before, the shortcut was replaced by a
+        # plain file and the real file never got the changes.
+        write_to = target
+        with contextlib.suppress(OSError):
+            if target.is_symlink():
+                write_to = target.resolve()
         # Write to a hidden file next to the target first, then swap it in.
         # If the copy fails half-way (disk full, USB stick pulled out), the
-        # user's original file is left exactly as it was.
-        partial = target.with_name(f".{target.name}.saving")
+        # user's original file is left exactly as it was. The hidden file
+        # gets a short name of its own: ".<name>.saving" was too long when
+        # the name was already near the 255-byte limit (about 80 Hindi
+        # letters), and then Save failed without any message, even when
+        # chosen while quitting, so the changes were lost.
+        partial: Path | None = None
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.current, partial)
-            os.replace(partial, target)
-            self.source = target
-            self._saved_copy = self.current
-            self.modifiedChanged.emit(False)
-            self.fileInfoChanged.emit(self.file_info)
-            self.statusMessage.emit(f"Saved to {target.name}")
-            return True
+            write_to.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp_name = tempfile.mkstemp(
+                prefix=".pgsl-", suffix=".saving", dir=write_to.parent
+            )
+            os.close(handle)
+            partial = Path(temp_name)
+            shutil.copyfile(self.current, partial)
+            # Keep the permissions of the file being replaced, so a private
+            # file stays private; a new file gets those of the document.
+            shutil.copymode(write_to if write_to.exists() else self.current, partial)
+            os.replace(partial, write_to)
         except OSError as e:
-            partial.unlink(missing_ok=True)
+            if partial is not None:
+                with contextlib.suppress(OSError):
+                    partial.unlink(missing_ok=True)
             self.errorMessage.emit(f"Failed to save {target.name}: {e}")
             return False
+
+        old_saved, self._saved_copy = self._saved_copy, self.current
+        if old_saved not in (None, self.current) and old_saved not in self.undo_stack:
+            old_saved.unlink(missing_ok=True)  # nothing refers to it any more
+        self.source = target
+        self.modifiedChanged.emit(False)
+        self.fileInfoChanged.emit(self.file_info)
+        self.statusMessage.emit(f"Saved to {target.name}")
+        return True
 
     def close(self) -> None:
         """Close current document and clear working state."""
         if self.busy:
             return
         self._clear_undo()
+        self._drop_saved_copy()
         self.source = None
         self._saved_copy = None
         self._set_current(None)
@@ -563,6 +593,12 @@ class Session(QObject):
         self.undo_stack.clear()
         if self.current and self.current != self._saved_copy:
             self.current.unlink(missing_ok=True)
+
+    def _drop_saved_copy(self) -> None:
+        """Delete the temp copy of the last saved state, once the document
+        it belongs to is closed or replaced."""
+        if self._saved_copy is not None:
+            self._saved_copy.unlink(missing_ok=True)
 
     def _new_temp(self, suffix: str) -> Path:
         self._temp_counter += 1

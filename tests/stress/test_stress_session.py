@@ -103,13 +103,14 @@ def test_failed_save_leaves_the_original_untouched(qapp, opened, monkeypatch):
         Path(dst).write_bytes(Path(src).read_bytes()[:300])
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(session_module.shutil, "copy2", copy_that_breaks)
+    # Save copies with shutil.copyfile (it used copy2 before round 2)
+    monkeypatch.setattr(session_module.shutil, "copyfile", copy_that_breaks)
     assert not session.save()
 
     assert doc.read_bytes() == original
     assert session.modified  # still unsaved, so the user is warned on close
     assert errors and "No space left" in errors[-1]
-    assert not list(doc.parent.glob(".*.saving"))  # no hidden leftovers
+    assert not list(doc.parent.glob(".*saving"))  # no hidden leftovers
 
 
 def test_save_as_into_a_new_folder_with_unicode_name(qapp, opened, tmp_path):
