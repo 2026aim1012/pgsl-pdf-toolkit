@@ -758,3 +758,31 @@ def test_pdf_to_images_survives_a_page_with_a_broken_box(tmp_path):
         pdf.save(path)
     images = ops.pdf_to_images(None, path, tmp_path / "images", dpi=36)
     assert len(images) == 3
+
+
+# ── R2-23  Compress did nothing for photos with a profile or in a form ───
+
+
+@pytest.mark.parametrize("kind", ["photo_with_profile", "photo_in_form"])
+def test_compress_shrinks_photos_with_a_profile_or_inside_a_form(tmp_path, kind):
+    import warnings
+
+    from PIL import ImageChops, ImageStat
+
+    src = getattr(F, kind)(tmp_path)
+    out = tmp_path / "small.pdf"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ops.compress_pdf(src, out, None, quality=40)
+    assert out.stat().st_size < src.stat().st_size * 0.5  # it was 0% smaller
+    assert not [w for w in caught if "Page.images" in str(w.message)]  # deprecated API
+
+    def look(path):
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            return doc[0].render(scale=0.25).to_pil().convert("RGB")
+        finally:
+            doc.close()
+
+    difference = ImageStat.Stat(ImageChops.difference(look(src), look(out))).mean
+    assert max(difference) < 8  # the colours stay the same
