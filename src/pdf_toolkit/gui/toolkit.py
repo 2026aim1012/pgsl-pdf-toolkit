@@ -72,6 +72,7 @@ from pdf_toolkit.gui.widgets.dialogs import (
     show_message,
     show_text,
 )
+from pdf_toolkit.gui.widgets.wheel_guard import wheel_scrolls_panel
 
 Operation = Callable[..., Any]
 
@@ -345,6 +346,11 @@ class Toolkit(QWidget):
         ]:
             control.installEventFilter(self._navigation_keys)
 
+        # The wheel scrolls the tools; it never changes a number box,
+        # drop-down list or slider that slides under the pointer (on Windows
+        # and Linux it changed "Apply to", the angle, the insert position...)
+        wheel_scrolls_panel(self.tools_scroll.widget())
+
     # ------------------------------------------------------------------
     # UI construction
     # ------------------------------------------------------------------
@@ -506,6 +512,7 @@ class Toolkit(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(sections)
         root.addWidget(scroll, 1)
+        self.tools_scroll = scroll
 
         # Where each tool goes (names kept from the earlier tab layout)
         self.pages_layout = layouts[0]
