@@ -48,6 +48,14 @@ def load_stylesheet(dark_mode: bool = False) -> str:
 
 
 def main() -> None:
+    # Developer-only: a measured task for scripts/device_capacity.py, run by
+    # the built app itself (see pdf_toolkit/devtools/benchmark.py). Users
+    # never start the app this way, and no window opens.
+    if len(sys.argv) > 1 and sys.argv[1] == "--pgsl-benchmark-worker":
+        from pdf_toolkit.devtools.benchmark import run_from_command_line
+
+        sys.exit(run_from_command_line(sys.argv[2:]))
+
     init_platform()
 
     app = QApplication(sys.argv)

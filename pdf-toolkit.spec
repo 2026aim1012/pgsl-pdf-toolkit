@@ -14,10 +14,15 @@
 # PyInstaller only builds for the system it runs on: a Mac makes the Mac
 # app, Windows makes the Windows app. GitHub Actions builds all three.
 
+import datetime
+import json
+import platform
 import re
+import subprocess
 import sys
 from pathlib import Path
 
+import PyInstaller
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 ROOT = Path(SPECPATH)  # noqa: F821  (SPECPATH is provided by PyInstaller)
@@ -42,6 +47,34 @@ _icon_file = {"darwin": "app.icns", "win32": "app.ico"}.get(sys.platform)
 _icon_path = RESOURCES / "icons" / _icon_file if _icon_file else None
 ICON = str(_icon_path) if _icon_path and _icon_path.is_file() else None
 
+# What was built, from what, with what: read by the benchmark's "info" task
+# (pdf_toolkit/devtools/benchmark.py) and handy when a tester reports a bug.
+BUILD_INFO = Path(workpath) / "build_info.json"  # noqa: F821 (from PyInstaller)
+try:
+    _commit = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    ).stdout.strip()
+except OSError:
+    _commit = ""
+BUILD_INFO.parent.mkdir(parents=True, exist_ok=True)
+BUILD_INFO.write_text(
+    json.dumps(
+        {
+            "app_version": VERSION,
+            "built_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+            "git_commit": _commit,
+            "build_system": platform.platform(),
+            "python": platform.python_version(),
+            "pyinstaller": PyInstaller.__version__,
+        },
+        indent=1,
+    ),
+    encoding="utf-8",
+)
+
 # ---------------------------------------------------------------------------
 # Files the app needs at run time that are not Python code
 # ---------------------------------------------------------------------------
@@ -49,6 +82,7 @@ datas = [
     # Our own style sheet and Devanagari font. They must land in
     # pdf_toolkit/resources so the code's Path(__file__) lookups find them.
     (str(RESOURCES), "pdf_toolkit/resources"),
+    (str(BUILD_INFO), "pdf_toolkit"),
 ]
 datas += collect_data_files("rapidocr_onnxruntime")  # OCR models + config.yaml
 datas += collect_data_files("pypdfium2")  # version info
@@ -64,7 +98,8 @@ a = Analysis(
     pathex=[str(SRC)],
     binaries=binaries,
     datas=datas,
-    hiddenimports=[],
+    # Imported only when the app is started for the capacity benchmark
+    hiddenimports=["pdf_toolkit.devtools.benchmark"],
     # Things we never use; leaving them out keeps the app smaller and
     # avoids two Qt versions fighting each other.
     excludes=[
