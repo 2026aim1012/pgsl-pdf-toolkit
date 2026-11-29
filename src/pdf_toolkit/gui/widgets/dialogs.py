@@ -64,7 +64,7 @@ KINDS: dict[str, tuple[str, str]] = {
 }
 
 RED = "#dc2626"
-BORDER = "rgba(148, 163, 184, 0.6)"  # works in light and dark theme
+BORDER = "rgba(148, 163, 184, 153)"  # works in light and dark theme
 
 
 def folder_button_text() -> str:
@@ -121,13 +121,6 @@ class MessageDialog(QDialog):
         default: str | None = None,
     ) -> None:
         super().__init__(parent)
-        if sys.platform == "darwin" and parent is not None:
-            # On a Mac, slide the window down from the app's title bar (a
-            # "sheet"), like Mac apps do. A free-floating window opened
-            # outside the app's full-screen space: the screen switched to
-            # the desktop to show it, then back again.
-            self.setWindowFlags(Qt.WindowType.Sheet)
-            self.setWindowModality(Qt.WindowModality.WindowModal)
         self.kind = kind if kind in KINDS else "info"
         self.choice: str | None = None
         self.buttons: dict[str, QPushButton] = {}
@@ -170,6 +163,11 @@ class MessageDialog(QDialog):
         self.title_label.setStyleSheet("font-size: 17px; font-weight: 700;")
         self.title_label.setWordWrap(True)
 
+        # Never call show()/setVisible(True) on a label before it is in a
+        # layout: a widget without a parent that is shown becomes a window of
+        # its own for a moment. On macOS in full screen that tiny window
+        # opened on the desktop and the whole screen switched there and
+        # back (found with test scripts during user testing). hide() is safe.
         self.message_label = QLabel(message)
         self.message_label.setObjectName("dialogMessage")
         self.message_label.setStyleSheet("font-size: 13px;")
@@ -178,7 +176,8 @@ class MessageDialog(QDialog):
         self.message_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.message_label.setVisible(bool(message))
+        if not message:
+            self.message_label.hide()
 
         words = QVBoxLayout()
         words.setSpacing(4)
@@ -218,7 +217,7 @@ class MessageDialog(QDialog):
         return box
 
     def _toggle_details(self) -> None:
-        show = not self.details_text.isVisibleTo(self)
+        show = self.details_text.isHidden()
         self.details_text.setVisible(show)
         arrow = "▾" if show else "▸"
         word = "Hide" if show else "Show"
@@ -385,7 +384,10 @@ class TextResultDialog(MessageDialog):
 
     def save_as_file(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save text", self.suggested_name, "Text files (*.txt)"
+            self,
+            "Save text",
+            self.suggested_name,
+            "Text files (*.txt)",
         )
         if not path:
             return

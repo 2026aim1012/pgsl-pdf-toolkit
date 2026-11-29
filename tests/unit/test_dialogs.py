@@ -5,13 +5,12 @@ Run with:  uv run pytest tests/unit/test_dialogs.py -v
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pikepdf
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QLabel
 
 from pdf_toolkit.core.page_ops import insert_pages
 from pdf_toolkit.gui.session import Session
@@ -127,14 +126,37 @@ def test_technical_details_are_folded_away(qapp):
     assert "Hide" in dialog.details_button.text()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Mac only")
-def test_on_a_mac_windows_open_as_sheets_of_the_app(qapp):
-    """Bug from user testing: in full screen the window opened on the
-    desktop instead of over the app."""
-    parent = QWidget()
-    dialog = MessageDialog(parent, "warning", "Delete 1 page?")
-    assert dialog.windowType() == Qt.WindowType.Sheet
-    assert dialog.windowModality() == Qt.WindowModality.WindowModal
+def _visible_windows() -> set:
+    return {w for w in QApplication.topLevelWidgets() if w.isVisible()}
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: MessageDialog(None, "warning", "Delete 1 page?", "Some text."),
+        lambda p: MessageDialog(None, "info", "No message"),
+        lambda p: MessageDialog(None, "error", "Oops", "Plain words.", details="Trace"),
+        lambda p: TextResultDialog(None, "Text", "hello"),
+        lambda p: FilesSavedDialog(None, "Saved", "1 file.", [p / "a.pdf"]),
+    ],
+)
+def test_building_a_popup_never_flashes_a_window(qapp, tmp_path, make):
+    """Bug from user testing (macOS full screen): a label was shown before
+    it was put in the pop-up's layout, so for a moment it was a window of
+    its own. macOS opened that window on the desktop and the whole screen
+    switched there and back. Building a pop-up must not show any window."""
+    before = _visible_windows()
+    dialog = make(tmp_path)
+    assert _visible_windows() == before
+    dialog.deleteLater()
+
+
+def test_merge_order_window_never_flashes_a_window(qapp, tmp_path):
+    from pdf_toolkit.gui.explorer import MergeOrderDialog
+
+    before = _visible_windows()
+    MergeOrderDialog([tmp_path / "a.pdf", tmp_path / "b.pdf"]).deleteLater()
+    assert _visible_windows() == before
 
 
 def test_windows_without_a_parent_stay_normal_dialogs(qapp):
