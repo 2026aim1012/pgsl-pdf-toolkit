@@ -2,6 +2,8 @@
 
 Date: 29 Nov 2026 · Branch: `fix/stress-findings` (from `feat/split-pdf`)
 
+Round 2, before the beta: [STRESS_TEST_ROUND2.md](STRESS_TEST_ROUND2.md).
+
 ## How it was tested
 
 - **Every tool against awkward files.** 148 runs covered 13 tools. The awkward files were:
