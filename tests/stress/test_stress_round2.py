@@ -107,6 +107,17 @@ def rotation(path: Path) -> int:
         return int(pdf.pages[0].get("/Rotate", 0))
 
 
+def dispose(*widgets) -> None:
+    """Delete windows a test made. Left alive, every later style change
+    (dark mode) has to restyle them too, which slowed the whole suite."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    for widget in widgets:
+        widget.hide()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 # ── R2-03  Save failed silently for long file names; quitting lost work ──
 
 LONG_HINDI_NAME = "र" * 82 + ".pdf"  # 250 bytes: allowed, but near the limit
@@ -159,6 +170,7 @@ def test_quitting_keeps_the_window_open_when_save_fails(qapp, tmp_path, monkeypa
         window.closeEvent(event)
     assert not event.isAccepted()  # the window stays open, nothing is lost
     session.cleanup()
+    dispose(window)
 
 
 # ── R2-04  Save made private files readable by all; broke shortcuts ──────
@@ -240,6 +252,7 @@ def app_window(qapp, monkeypatch):
     window.session.confirm_discard = None  # "discard" without asking
     yield window, window.toolkit_panel, window.session, shown
     window.session.cleanup()
+    dispose(window)
 
 
 def answer_file_dialogs(monkeypatch, *, save=None, folder=None, open_many=None):
@@ -475,6 +488,7 @@ def test_watermark_text_length_is_limited(qapp, tmp_path):
     toolkit = Toolkit(session, operations={})
     assert toolkit.watermark_text.maxLength() == MAX_WATERMARK_CHARS
     session.cleanup()
+    dispose(toolkit)
 
 
 # ── R2-14  OCR problems were hidden behind "no text" ─────────────────────
@@ -527,6 +541,7 @@ def test_explorer_shows_the_folder_it_opened(qapp, tmp_path):
     assert panel.path_label.toolTip() == str(tmp_path)
     assert panel.path_label.text()  # it used to stay empty
     session.cleanup()
+    dispose(panel)
 
 
 def test_explorer_ticks_many_files_at_once_quickly(qapp, tmp_path):
@@ -548,6 +563,7 @@ def test_explorer_ticks_many_files_at_once_quickly(qapp, tmp_path):
     panel.list.item(1).setCheckState(Qt.CheckState.Unchecked)
     assert len(session.picked_files) == 1999
     session.cleanup()
+    dispose(panel)
 
 
 def test_explorer_lists_every_image_type_images_to_pdf_takes(qapp, tmp_path):
@@ -562,6 +578,7 @@ def test_explorer_lists_every_image_type_images_to_pdf_takes(qapp, tmp_path):
     listed = {panel.list.item(i).text() for i in range(panel.list.count())}
     assert set(names) <= listed
     session.cleanup()
+    dispose(panel)
 
 
 # ── R2-18  a long name or message made the window wider than the screen ──
@@ -584,6 +601,7 @@ def test_long_status_text_does_not_widen_the_window(qapp, tmp_path):
     assert bar.status_message_label.text().startswith("Inserted 12 pages")
     assert long_name in bar.status_message_label.toolTip()  # the full text
     window.session.cleanup()
+    dispose(window)
 
 
 # ── R2-19  arrow and Page keys turned the page instead of moving a control ─
@@ -616,6 +634,7 @@ def test_sliders_and_number_boxes_keep_their_keys(qapp, tmp_path):
 
     assert session.page == 10  # no key turned the page
     window.session.cleanup()
+    dispose(window)
 
 
 def test_dpi_box_steps_through_the_usual_resolutions(qapp):
@@ -634,6 +653,7 @@ def test_dpi_box_steps_through_the_usual_resolutions(qapp):
     box.setValue(123)  # any value can still be typed
     assert box.value() == 123
     session.cleanup()
+    dispose(toolkit)
 
 
 # ── R2-20  a window saved on a missing monitor opened off-screen ─────────
@@ -652,6 +672,7 @@ def test_window_saved_off_screen_comes_back(qapp):
         area = qapp.primaryScreen().availableGeometry()
         assert area.intersects(window.frameGeometry())
         window.session.cleanup()
+        dispose(window)
     finally:
         settings.remove("window_pos")
 
