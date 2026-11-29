@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pikepdf
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from pdf_toolkit.core.page_ops import insert_pages
@@ -123,6 +124,44 @@ def test_technical_details_are_folded_away(qapp):
     assert dialog.details_text.isVisibleTo(dialog)
     assert dialog.details_text.toPlainText() == "Trace 123"
     assert "Hide" in dialog.details_button.text()
+
+
+def _visible_windows() -> set:
+    return {w for w in QApplication.topLevelWidgets() if w.isVisible()}
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: MessageDialog(None, "warning", "Delete 1 page?", "Some text."),
+        lambda p: MessageDialog(None, "info", "No message"),
+        lambda p: MessageDialog(None, "error", "Oops", "Plain words.", details="Trace"),
+        lambda p: TextResultDialog(None, "Text", "hello"),
+        lambda p: FilesSavedDialog(None, "Saved", "1 file.", [p / "a.pdf"]),
+    ],
+)
+def test_building_a_popup_never_flashes_a_window(qapp, tmp_path, make):
+    """Bug from user testing (macOS full screen): a label was shown before
+    it was put in the pop-up's layout, so for a moment it was a window of
+    its own. macOS opened that window on the desktop and the whole screen
+    switched there and back. Building a pop-up must not show any window."""
+    before = _visible_windows()
+    dialog = make(tmp_path)
+    assert _visible_windows() == before
+    dialog.deleteLater()
+
+
+def test_merge_order_window_never_flashes_a_window(qapp, tmp_path):
+    from pdf_toolkit.gui.explorer import MergeOrderDialog
+
+    before = _visible_windows()
+    MergeOrderDialog([tmp_path / "a.pdf", tmp_path / "b.pdf"]).deleteLater()
+    assert _visible_windows() == before
+
+
+def test_windows_without_a_parent_stay_normal_dialogs(qapp):
+    dialog = MessageDialog(None, "info", "Hello")
+    assert dialog.windowType() == Qt.WindowType.Dialog
 
 
 @pytest.mark.parametrize("key", ["save", "discard", "cancel", None])
