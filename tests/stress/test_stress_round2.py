@@ -449,3 +449,66 @@ def test_split_and_images_shorten_names_that_would_be_too_long(tmp_path):
     images = ops.pdf_to_images(None, src, tmp_path / "images", dpi=36, stem=stem)
     for path in (*parts, *images):
         assert path.is_file() and len(path.name.encode()) <= 255
+
+
+# ── R2-13  a long pasted watermark needed gigabytes of memory ───────────
+
+
+def test_watermark_text_length_is_limited(qapp, tmp_path):
+    from pdf_toolkit.core.operations import MAX_WATERMARK_CHARS
+    from pdf_toolkit.gui.toolkit import Toolkit, friendly_error
+
+    src = F.plain(tmp_path, 1)
+    with pytest.raises(ValueError) as error:
+        ops.apply_watermark(src, tmp_path / "out.pdf", None, text="CONFIDENTIAL " * 400)
+    _, message = friendly_error(str(error.value))
+    assert (
+        message
+        == f"Watermark text can be at most {MAX_WATERMARK_CHARS} characters long."
+    )
+
+    started = time.perf_counter()
+    ops.apply_watermark(src, tmp_path / "ok.pdf", None, text="X" * MAX_WATERMARK_CHARS)
+    assert time.perf_counter() - started < 5
+
+    session = Session()
+    toolkit = Toolkit(session, operations={})
+    assert toolkit.watermark_text.maxLength() == MAX_WATERMARK_CHARS
+    session.cleanup()
+
+
+# ── R2-14  OCR problems were hidden behind "no text" ─────────────────────
+
+
+def test_ocr_says_when_the_engine_is_missing(monkeypatch):
+    from pdf_toolkit.gui.toolkit import friendly_error
+
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", None)  # import fails
+    with pytest.raises(RuntimeError) as error:
+        ops.ocr_document(None, src_path=F.FIXTURES / "scanned.pdf")
+    assert (
+        friendly_error(str(error.value))[1]
+        == "OCR is not available in this copy of the app."
+    )
+
+
+def test_ocr_engine_errors_are_not_swallowed(monkeypatch):
+    rapidocr = pytest.importorskip("rapidocr_onnxruntime")
+
+    class Broken:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("model file is damaged")
+
+    monkeypatch.setattr(rapidocr, "RapidOCR", Broken)
+    with pytest.raises(RuntimeError, match="model file is damaged"):
+        ops.ocr_document(None, src_path=F.FIXTURES / "scanned.pdf")
+
+
+def test_ocr_still_reads_a_scanned_page(tmp_path):
+    pytest.importorskip("rapidocr_onnxruntime")
+    one_page = tmp_path / "one.pdf"
+    with pikepdf.open(F.FIXTURES / "scanned.pdf") as pdf:
+        del pdf.pages[1:]
+        pdf.save(one_page)
+    text = ops.ocr_document(None, src_path=one_page)
+    assert text.startswith("--- Page 1 ---\n") and len(text) > 40

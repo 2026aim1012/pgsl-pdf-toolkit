@@ -58,6 +58,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdf_toolkit.core.operations import MAX_WATERMARK_CHARS
 from pdf_toolkit.core.page_ops import parse_split_points, split_ranges
 from pdf_toolkit.gui.app_settings import app_settings
 from pdf_toolkit.gui.widgets.dialogs import (
@@ -675,6 +676,8 @@ class Toolkit(QWidget):
 
         self.watermark_text = QLineEdit()
         self.watermark_text.setPlaceholderText("Watermark text...")
+        # A pasted paragraph needed gigabytes of memory (see the engine)
+        self.watermark_text.setMaxLength(MAX_WATERMARK_CHARS)
         # Re-check the Apply button while typing; otherwise it stays
         # greyed out until some other event refreshes the panel.
         self.watermark_text.textChanged.connect(lambda _: self._refresh_ui())
@@ -720,7 +723,8 @@ class Toolkit(QWidget):
         ocr_layout = QVBoxLayout(ocr_group)
 
         ocr_hint = QLabel(
-            "Run OCR on the current document and return the extracted text."
+            "Reads the words on scanned pages. Works for English text; "
+            "Hindi and Punjabi cannot be read yet."
         )
         ocr_hint.setWordWrap(True)
 

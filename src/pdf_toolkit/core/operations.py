@@ -249,6 +249,14 @@ def _has_gurmukhi(text: str) -> bool:
     return any("\u0a00" <= ch <= "\u0a7f" for ch in text)
 
 
+# Longest watermark text. Up to 500 letters the picture needs ~20 MB, but then
+# it grows with the square of the length: 2000 letters needed 600 MB, 3000
+# letters 1.6 GB and 4500 more than 2 GB, enough to crash the app on a normal
+# laptop when a paragraph was pasted. (Long text is cut off at the page edges
+# anyway.)
+MAX_WATERMARK_CHARS = 500
+
+
 def clean_watermark_text(text: str) -> str:
     """Watermarks are one line: turn line breaks, tabs and repeated spaces
     into single spaces (a line break used to crash the watermark)."""
@@ -428,6 +436,10 @@ def apply_watermark(
     text = clean_watermark_text(text)
     if not text:
         raise ValueError("Watermark text cannot be empty.")
+    if len(text) > MAX_WATERMARK_CHARS:
+        raise ValueError(
+            f"Watermark text can be at most {MAX_WATERMARK_CHARS} characters long."
+        )
 
     _report(reporter, 0, 100, "Applying watermark...")
     _check_cancelled(reporter)
@@ -573,45 +585,48 @@ def ocr_document(
     src_path: Path | str | None = None,
     **kwargs: Any,
 ) -> str:
-    """Run OCR text recognition (using RapidOCR with fallback)."""
+    """Run OCR text recognition with RapidOCR (English and Chinese models;
+    it cannot read Hindi or Punjabi)."""
     if not src_path or not Path(src_path).is_file():
         return "(No document open for OCR.)"
 
     src = Path(src_path)
     try:
         from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        # Said plainly. Before, any OCR problem (engine missing, model file
+        # broken) was hidden by quietly returning Export Text's result
+        # instead, which is empty for a scan, so it looked like "no text".
+        raise RuntimeError("OCR is not available in this copy of the app.") from None
+    import pypdfium2 as pdfium
 
-        engine = RapidOCR()
-        import pypdfium2 as pdfium
+    engine = RapidOCR()
+    # PDFium only under its lock, one page at a time; the OCR itself runs
+    # without it (see core/pdfium_lock.py)
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(src))
+        total = len(doc)
+    results: list[str] = []
+    try:
+        _report(reporter, 0, total, "Initializing OCR engine...")
+        _check_cancelled(reporter)
 
-        # PDFium only under its lock, one page at a time; the OCR itself
-        # runs without it (see core/pdfium_lock.py)
-        with PDFIUM_LOCK:
-            doc = pdfium.PdfDocument(str(src))
-            total = len(doc)
-        results: list[str] = []
-        try:
-            _report(reporter, 0, total, "Initializing OCR engine...")
+        for i in range(total):
             _check_cancelled(reporter)
-
-            for i in range(total):
-                _check_cancelled(reporter)
-                with PDFIUM_LOCK:
-                    page = doc[i]
-                    try:
-                        pil_image = render_to_pil(page, 2.0)
-                    finally:
-                        page.close()
-                ocr_res, _ = engine(pil_image)
-                lines = [line[1] for line in ocr_res] if ocr_res else []
-                results.append(f"--- Page {i + 1} ---\n" + "\n".join(lines))
-                _report(reporter, i + 1, total, f"OCR on page {i + 1}/{total}")
-        finally:
             with PDFIUM_LOCK:
-                doc.close()
-        return "\n\n".join(results)
-    except Exception:  # noqa: BLE001
-        return export_text(reporter, src_path=src, **kwargs)
+                page = doc[i]
+                try:
+                    pil_image = render_to_pil(page, 2.0)
+                finally:
+                    page.close()
+            ocr_res, _ = engine(pil_image)
+            lines = [line[1] for line in ocr_res] if ocr_res else []
+            results.append(f"--- Page {i + 1} ---\n" + "\n".join(lines))
+            _report(reporter, i + 1, total, f"OCR on page {i + 1}/{total}")
+    finally:
+        with PDFIUM_LOCK:
+            doc.close()
+    return "\n\n".join(results)
 
 
 def pdf_to_images(
