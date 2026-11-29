@@ -556,7 +556,7 @@ class MainWindow(QMainWindow):
             "<p>Developed for IIT Ropar Store & Purchase and Student Affairs sections.</p>"
             "<p>A safe, fully offline desktop application for PDF manipulation:</p>"
             "<ul>"
-            "<li>Merge, reorder, rotate, insert and delete pages</li>"
+            "<li>Merge, split, reorder, rotate, insert and delete pages</li>"
             "<li>Image &lt;-&gt; PDF conversions</li>"
             "<li>Lossless & lossy PDF compression</li>"
             "<li>Bilingual Latin & Devanagari page numbering</li>"

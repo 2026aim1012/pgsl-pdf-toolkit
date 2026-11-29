@@ -26,7 +26,7 @@ from pdf_toolkit.core.converter import (
 from pdf_toolkit.core.converter import (
     pdf_to_images as _converter_pdf_to_images,
 )
-from pdf_toolkit.core.page_ops import insert_pages, reorder_pages
+from pdf_toolkit.core.page_ops import insert_pages, reorder_pages, split_pdf
 
 if TYPE_CHECKING:
     from pdf_toolkit.core.registry import OperationsRegistry
@@ -607,4 +607,11 @@ def register_default_operations(registry: OperationsRegistry) -> None:
         kind="read_only",
         display_name="PDF to Images",
         description="Convert PDF pages into individual image files (PNG).",
+    )
+    registry.register(
+        "split",
+        split_pdf,
+        kind="read_only",  # writes new files; the open PDF is not changed
+        display_name="Split PDF",
+        description="Split the PDF into separate files at the chosen pages.",
     )

@@ -57,12 +57,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdf_toolkit.core.page_ops import parse_split_points, split_ranges
+
 Operation = Callable[..., Any]
 
 # The five groups of tools, shown as big buttons at the top of the panel:
 # (button text, what it is for - read out by screen readers and shown on hover)
 CATEGORIES = [
-    ("Pages", "Rotate, reorder, delete, insert and merge pages"),
+    ("Pages", "Rotate, reorder, delete, insert, split and merge pages"),
     ("Compress", "Make the PDF file smaller"),
     ("Convert", "Turn images into a PDF, or PDF pages into images"),
     ("Stamp", "Add page numbers or a watermark"),
@@ -127,6 +129,8 @@ class Toolkit(QWidget):
         # Set while an insert runs: (working file before, pages before,
         # 0-based insert position, file name, e.g. "after page 5")
         self._insert_pending: tuple[Any, int, int, str, str] | None = None
+        # Start pages typed in the Split box, once they are valid (else None)
+        self._split_points: list[int] | None = None
 
         self._build_ui()
         self._setup_accessibility()
@@ -172,6 +176,12 @@ class Toolkit(QWidget):
             "Choose the resolution used when rendering PDF pages as images."
         )
         self.insert_where.setAccessibleName("Insert before or after")
+        self.split_starts.setAccessibleName("Pages where new files start")
+        self.split_starts.setAccessibleDescription(
+            "Page numbers separated by commas, for example 4, 9"
+        )
+        self.split_preview.setAccessibleName("Split result")
+        self.split_button.setAccessibleName("Split into files")
         self.insert_at.setAccessibleName("Page number to insert at")
         self.number_start.setAccessibleName("First page number to print")
         self.number_start_page.setAccessibleName("Document page where numbering starts")
@@ -192,6 +202,8 @@ class Toolkit(QWidget):
             self.insert_where,
             self.insert_at,
             self.insert_button,
+            self.split_starts,
+            self.split_button,
             self.number_position,
             self.number_start,
             self.number_start_page,
@@ -489,6 +501,41 @@ class Toolkit(QWidget):
         self.insert_tab_layout.addWidget(insert_group)
 
         # --------------------------------------------------------------
+        # Split PDF: one PDF -> several files, cut at the pages typed
+        # --------------------------------------------------------------
+
+        split_group = QGroupBox("Split PDF")
+        split_layout = QVBoxLayout(split_group)
+        split_layout.setSpacing(8)
+
+        split_help = QLabel(
+            "Type the pages where each new file should start. Each file runs "
+            "up to the page before the next one."
+        )
+        split_help.setObjectName("hint")
+        split_help.setWordWrap(True)
+
+        self.split_starts = QLineEdit()
+        self.split_starts.setPlaceholderText("e.g. 4, 9")
+        self.split_starts.textChanged.connect(self._on_split_text_changed)
+        self.split_starts.returnPressed.connect(self._split)
+        split_row = QFormLayout()
+        split_row.addRow("New file at page:", self.split_starts)
+
+        # Says exactly which files will be made, or what is wrong, as you type
+        self.split_preview = QLabel("Open a PDF first.")
+        self.split_preview.setWordWrap(True)
+
+        self.split_button = QPushButton("Split into Files\u2026")
+        self.split_button.clicked.connect(self._split)
+
+        split_layout.addWidget(split_help)
+        split_layout.addLayout(split_row)
+        split_layout.addWidget(self.split_preview)
+        split_layout.addWidget(self.split_button)
+        self.insert_tab_layout.addWidget(split_group)
+
+        # --------------------------------------------------------------
         # Page numbers
         # --------------------------------------------------------------
 
@@ -695,6 +742,7 @@ class Toolkit(QWidget):
             self.insert_at.setMaximum(count)
             self.insert_at.setValue(count)  # "After page <last>" by default
         self._update_page_info()
+        self._update_split_preview()
         self._refresh_ui()
 
     def _on_document_changed(self, path: Path | None) -> None:
@@ -862,6 +910,13 @@ class Toolkit(QWidget):
         self.insert_pick_button.setEnabled(not busy)
         self.insert_at.setEnabled(has_document and not busy)
         self.insert_where.setEnabled(has_document and not busy)
+        self.split_starts.setEnabled(has_document and not busy)
+        self.split_button.setEnabled(
+            has_document
+            and not busy
+            and bool(self._split_points)
+            and self._has_operation("split")
+        )
         self.insert_button.setEnabled(
             has_document
             and not busy
@@ -926,9 +981,14 @@ class Toolkit(QWidget):
                 "",
             ),
             self.insert_button: (
-                "Insert the chosen PDF before the selected page.",
+                "Insert the chosen PDF before or after the chosen page.",
                 bool(self.insert_path_label.property("insert_path")) and has_document,
                 "Choose an insert PDF and open a document first.",
+            ),
+            self.split_button: (
+                "Save the open PDF as separate files, cut at the pages typed above.",
+                has_document and bool(self._split_points),
+                "Open a PDF and type the pages where new files should start.",
             ),
             self.number_button: (
                 "Add page numbers to the open PDF.",
@@ -1149,6 +1209,78 @@ class Toolkit(QWidget):
             self._show_warning(
                 "Images to PDF", "Conversion finished, but no output PDF was found."
             )
+
+    # ----- Split PDF -----
+
+    def _on_split_text_changed(self, _text: str) -> None:
+        self._update_split_preview()
+        self._refresh_ui()
+
+    def _update_split_preview(self) -> None:
+        """Check the typed pages and say which files Split will make."""
+        self._split_points = None
+        if self.page_count <= 0:
+            self.split_preview.setText("Open a PDF first.")
+            return
+        if self.page_count < 2:
+            self.split_preview.setText("A PDF needs at least 2 pages to be split.")
+            return
+        if not self.split_starts.text().strip():
+            self.split_preview.setText(
+                f"This PDF has {self.page_count} pages. Example: 4, 9 makes "
+                "three files."
+            )
+            return
+        try:
+            points = parse_split_points(self.split_starts.text(), self.page_count)
+        except ValueError as error:
+            self.split_preview.setText(str(error))
+            return
+        self._split_points = points
+        ranges = split_ranges(self.page_count, points)
+        parts = [f"{a}\u2013{b}" if a != b else f"{a}" for a, b in ranges]
+        shown = ", ".join(parts[:6]) + (", \u2026" if len(parts) > 6 else "")
+        self.split_preview.setText(f"Makes {len(ranges)} files: pages {shown}.")
+
+    def _split(self) -> None:
+        """Ask for a folder, then save the parts there in the background."""
+        operation = self.operations.get("split")
+        points = self._split_points
+        if not callable(operation) or not points or not self.session.has_document:
+            return
+        out_dir = QFileDialog.getExistingDirectory(
+            self, "Choose a folder for the split files"
+        )
+        if not out_dir:
+            return
+        source = getattr(self.session, "source", None)
+        stem = Path(source).stem if source else "document"
+        files = len(points) + 1
+        self.session.run(
+            operation,
+            on_done=self._split_finished,
+            description=f"Splitting into {files} files...",
+            out_dir=Path(out_dir),
+            starts=list(points),
+            stem=stem,
+        )
+
+    def _split_finished(self, result: Any) -> None:
+        """Say where the new files are."""
+        files = [Path(f) for f in (result or [])]
+        if not files:
+            self._show_warning("Split PDF", "No files were created.")
+            return
+        folder = files[0].parent
+        self.requestStatus.emit(f"Split into {len(files)} files in {folder.name}.")
+        names = "\n".join(f.name for f in files[:8])
+        more = f"\n\u2026 and {len(files) - 8} more" if len(files) > 8 else ""
+        QMessageBox.information(
+            self,
+            "Split PDF",
+            f"Saved {len(files)} files in:\n{folder}\n\n{names}{more}\n\n"
+            "The open PDF has not changed.",
+        )
 
     def _pdf_to_images(self) -> None:
         """Render the open PDF into images in the selected output folder."""

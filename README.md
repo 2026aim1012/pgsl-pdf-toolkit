@@ -11,7 +11,7 @@ Built by Piyush, Chiranton, Johan and Harsh for the PGSL course at IIT Ropar.
 | Area | Tools |
 | --- | --- |
 | Pages | Rotate, delete, reverse, reorder (drag or keyboard), insert pages from another PDF |
-| Files | Merge several PDFs in a chosen order |
+| Files | Merge several PDFs in a chosen order; split one PDF into several files at chosen pages |
 | Size | Compress with a quality slider; shows the size before and after |
 | Convert | Images (JPG, PNG) to PDF, PDF pages to images |
 | Stamp | Page numbers in Latin or Devanagari numerals, text watermark |

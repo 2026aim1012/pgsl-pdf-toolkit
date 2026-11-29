@@ -177,3 +177,91 @@ def test_new_pdf_defaults_to_after_the_last_page(qapp):
     assert toolkit.insert_at.value() == 8
     assert toolkit.insert_at.maximum() == 8
     session.cleanup()
+
+
+# ----- Split PDF -----
+
+
+def open_pdf(session, path, pages):
+    import pikepdf
+
+    pdf = pikepdf.new()
+    for _ in range(pages):
+        pdf.add_blank_page()
+    pdf.save(path)
+    assert session.open(path)
+
+
+def test_split_preview_says_which_files_it_makes(qapp, tmp_path):
+    session = Session()
+    toolkit = Toolkit(session, operations={"split": lambda *a, **k: []})
+    open_pdf(session, tmp_path / "report.pdf", 12)
+
+    toolkit.split_starts.setText("4, 9")
+
+    assert toolkit.split_preview.text() == "Makes 3 files: pages 1–3, 4–8, 9–12."
+    assert toolkit._split_points == [4, 9]
+    assert toolkit.split_button.isEnabled()
+    session.cleanup()
+
+
+def test_split_explains_a_mistake_and_stays_off(qapp, tmp_path):
+    session = Session()
+    toolkit = Toolkit(session, operations={"split": lambda *a, **k: []})
+    open_pdf(session, tmp_path / "report.pdf", 12)
+
+    toolkit.split_starts.setText("4, 20")
+
+    assert "There is no page 20" in toolkit.split_preview.text()
+    assert toolkit._split_points is None
+    assert not toolkit.split_button.isEnabled()
+    session.cleanup()
+
+
+def test_split_asks_for_a_folder_then_runs(qapp, tmp_path, monkeypatch):
+    from pdf_toolkit.gui import toolkit as toolkit_module
+
+    session = Session()
+    operation = lambda *a, **k: []
+    toolkit = Toolkit(session, operations={"split": operation})
+    open_pdf(session, tmp_path / "report.pdf", 12)
+    toolkit.split_starts.setText("4, 9")
+
+    monkeypatch.setattr(
+        toolkit_module.QFileDialog,
+        "getExistingDirectory",
+        staticmethod(lambda *a, **k: str(tmp_path / "out")),
+    )
+    runs = []
+    monkeypatch.setattr(session, "run", lambda op, **kw: runs.append((op, kw)) or True)
+
+    toolkit._split()
+
+    op, kw = runs[-1]
+    assert op is operation
+    assert kw["starts"] == [4, 9]
+    assert kw["out_dir"] == tmp_path / "out"
+    assert kw["stem"] == "report"  # named after the real file, not the temp copy
+    session.cleanup()
+
+
+def test_split_finished_says_where_the_files_are(qapp, tmp_path, monkeypatch):
+    from pdf_toolkit.gui import toolkit as toolkit_module
+
+    session, toolkit = make_toolkit()
+    shown, status = [], []
+    monkeypatch.setattr(
+        toolkit_module.QMessageBox,
+        "information",
+        staticmethod(lambda parent, title, text: shown.append(text)),
+    )
+    toolkit.requestStatus.connect(status.append)
+
+    toolkit._split_finished(
+        [tmp_path / "a_part1_pages1-3.pdf", tmp_path / "a_part2_pages4-8.pdf"]
+    )
+
+    assert status == [f"Split into 2 files in {tmp_path.name}."]
+    assert "a_part2_pages4-8.pdf" in shown[0]
+    assert "The open PDF has not changed." in shown[0]
+    session.cleanup()
