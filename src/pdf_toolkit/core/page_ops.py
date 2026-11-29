@@ -202,7 +202,10 @@ def parse_split_points(text: str, page_count: int) -> list[int]:
         )
     starts: set[int] = set()
     for word in words:
-        if not word.isdigit():
+        # isdecimal, not isdigit: "²" is a digit for Python but int() fails
+        # on it, which showed "invalid literal for int() with base 10".
+        # (Hindi and other decimal digits such as ४ still work.)
+        if not word.isdecimal():
             raise ValueError(f"\u201c{word}\u201d is not a page number.")
         page = int(word)
         if page < 1 or page > page_count:
@@ -293,11 +296,18 @@ def split_pdf(
         ranges = split_ranges(count, starts)
 
         written: list[Path] = []
-        for number, (first, last) in enumerate(ranges, start=1):
-            part = pikepdf.new()
-            copy_pages(part, pdf, range(first - 1, last))
-            target = free_path(folder / _part_name(name, number, first, last))
-            part.save(target)
-            written.append(target)
-            _report(reporter, number, len(ranges))
+        try:
+            for number, (first, last) in enumerate(ranges, start=1):
+                part = pikepdf.new()
+                copy_pages(part, pdf, range(first - 1, last))
+                target = free_path(folder / _part_name(name, number, first, last))
+                part.save(target)
+                written.append(target)
+                _report(reporter, number, len(ranges))
+        except BaseException:
+            # Cancelled or failed half-way (disk full...): take back the
+            # parts already written, so no half set of files is left behind
+            for path in written:
+                path.unlink(missing_ok=True)
+            raise
     return written

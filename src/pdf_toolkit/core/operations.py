@@ -93,6 +93,10 @@ def rotate_pages(
     out_path = Path(out)
     if not src_path.is_file():
         raise FileNotFoundError(f"Source file not found: {src_path}")
+    if int(angle) % 90:
+        # A PDF page can only be turned in quarter turns; 45 wrote an
+        # invalid /Rotate value that viewers ignore or reject.
+        raise ValueError("Pages can only be turned by 90, 180 or 270 degrees.")
 
     _report(reporter, 0, 100, f"Rotating pages by {angle}°...")
     _check_cancelled(reporter)
@@ -158,7 +162,12 @@ def delete_pages(
     _check_cancelled(reporter)
 
     with pikepdf.open(src_path) as pdf:
-        if len(target_pages) >= len(pdf.pages):
+        # Count only pages that exist: [0, 1, 99] on a 3-page PDF was
+        # refused as "all pages", although it deletes two.
+        existing = [i for i in target_pages if 0 <= i < len(pdf.pages)]
+        if not existing:
+            raise ValueError("No pages specified for deletion.")
+        if len(existing) >= len(pdf.pages):
             raise ValueError("Cannot delete all pages from the document.")
 
         for idx in sorted(target_pages, reverse=True):

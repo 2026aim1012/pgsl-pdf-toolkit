@@ -31,6 +31,7 @@ by session.py.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 from collections.abc import Callable
@@ -99,10 +100,40 @@ def _is_plain_sentence(message: str) -> bool:
     )
 
 
+def _error_text_only(raw: str) -> str:
+    """The error without file names and paths, which must not decide the
+    message: a damaged "Password list.pdf" was called locked, and a file in
+    a folder called "Permissions" was called "Access denied"."""
+    text = re.sub(
+        r"^(Could not open|Failed to save) .+?\.pdf: ",
+        "",
+        raw,
+        count=1,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    # pikepdf starts with the file: "/x/a.pdf: ..." or "/x/a.pdf (object 6 0): ..."
+    text = re.sub(
+        r"^.*?\.pdf(\s*\([^)]*\))?: ",
+        "",
+        text,
+        count=1,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return re.sub(r"'[^']*'", "", text)  # quoted paths: '/home/.../file.pdf'
+
+
 def friendly_error(raw: str) -> tuple[str, str]:
     """Turn an error from the engines into a (title, message) people can
     act on. Program details stay out; they go under "technical details"."""
-    lower = raw.lower()
+    lower = _error_text_only(raw).lower()
+    if lower.startswith("cannot read folder"):
+        return (
+            "Can\u2019t open this folder",
+            (
+                "The folder could not be read. Check that it still exists and "
+                "that you are allowed to open it."
+            ),
+        )
     if "permission" in lower or "access is denied" in lower:
         return (
             "Access denied",
@@ -121,10 +152,15 @@ def friendly_error(raw: str) -> tuple[str, str]:
             "This PDF is locked",
             "This PDF is password-protected. Unlock it before trying again.",
         )
-    if "not found" in lower or "no such file" in lower:
-        return (
-            "File not found",
-            "The file could not be found. It may have been moved or deleted.",
+    if "font" in lower and ("not found" in lower or "missing" in lower):
+        return (  # was "File not found ... may have been moved or deleted"
+            "A font is missing",
+            "A font this tool needs is missing from the app. Please reinstall it.",
+        )
+    if "jbig2" in lower or "not installed" in lower:
+        return (  # was "File not found" (jbig2dec - not installed or not found)
+            "Can\u2019t change this PDF",
+            "This PDF contains a kind of picture this app cannot process.",
         )
     damaged = (
         "invalid pdf",
@@ -133,11 +169,26 @@ def friendly_error(raw: str) -> tuple[str, str]:
         "data format error",
         "trailer dictionary",
         "not a pdf",
+        # seen with real damaged files (they open in the preview, but the
+        # tools cannot change them):
+        "pdfium: success",  # pdfium's answer for a PDF with no pages
+        "unable to find",
+        "pages tree",
+        "/pages structure",
+        "not a dictionary",
+        "decoding content stream",
+        "xmp metadata",
+        "crop exceeds",
     )
     if any(word in lower for word in damaged):
         return (
             "This PDF can\u2019t be read",
             "This PDF appears to be damaged or is not a valid PDF file.",
+        )
+    if "not found" in lower or "no such file" in lower:
+        return (
+            "File not found",
+            "The file could not be found. It may have been moved or deleted.",
         )
     if _is_plain_sentence(raw):
         # Our own checks explain the problem in a short sentence, such as

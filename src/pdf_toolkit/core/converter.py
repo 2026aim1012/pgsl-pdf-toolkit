@@ -116,9 +116,20 @@ def pdf_to_images(reporter, pdf, out_dir, dpi=150, stem=None) -> list[Path]:
                     # memory (a 3000 pt page at 600 DPI is 25000 x 25000
                     # pixels), so the longest side is capped. Normal pages are
                     # never affected.
-                    longest_pt = max(page.get_size())
-                    scale = min(dpi / 72, MAX_IMAGE_SIDE_PX / max(longest_pt, 1.0))
-                    img = render_to_pil(page, scale)
+                    width_pt, height_pt = page.get_size()
+                    if width_pt <= 0 or height_pt <= 0:
+                        # A broken page box (a real file had one) made the
+                        # whole export fail with "Crop exceeds page
+                        # dimensions". Save a blank Letter page instead, as
+                        # the preview shows it.
+                        side = min(dpi, MAX_IMAGE_SIDE_PX / 11)
+                        img = Image.new(
+                            "RGB", (round(8.5 * side), round(11 * side)), "white"
+                        )
+                    else:
+                        longest_pt = max(width_pt, height_pt)
+                        scale = min(dpi / 72, MAX_IMAGE_SIDE_PX / longest_pt)
+                        img = render_to_pil(page, scale)
                 finally:
                     page.close()
             out = free_path(

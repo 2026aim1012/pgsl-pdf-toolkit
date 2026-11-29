@@ -654,3 +654,107 @@ def test_window_saved_off_screen_comes_back(qapp):
         window.session.cleanup()
     finally:
         settings.remove("window_pos")
+
+
+# ── R2-21  wrong error messages (file names and paths decided them) ──────
+
+
+@pytest.mark.parametrize(
+    ("raw", "title"),
+    [
+        (  # a damaged file whose NAME contains "password" was called locked
+            "Could not open Password Policy.pdf: Failed to load document (PDFium: Data format error).",
+            "This PDF can’t be read",
+        ),
+        (  # a PDF with no pages
+            "Could not open empty.pdf: Failed to load document (PDFium: Success).",
+            "This PDF can’t be read",
+        ),
+        (  # a folder, not a file that "could not be changed"
+            "Cannot read folder: [Errno 13] Permission denied: '/root'",
+            "Can’t open this folder",
+        ),
+        (  # was "File not found ... moved or deleted"
+            "Noto Sans Devanagari font not found in resources directory: /app/resources",
+            "A font is missing",
+        ),
+        (  # was "File not found" (a real file with JBIG2 pictures)
+            "jbig2dec - not installed or not found",
+            "Can’t change this PDF",
+        ),
+        (  # the folder name must not make it "Access denied"
+            "/home/u/Permissions/scan.pdf: unable to find /Root dictionary",
+            "This PDF can’t be read",
+        ),
+        (
+            "/home/u/a.pdf (object 3 0): Loop detected in /Pages structure (getAllPages)",
+            "This PDF can’t be read",
+        ),
+        ("/home/u/q.pdf: invalid password", "This PDF is locked"),
+        ("[Errno 2] No such file or directory: '/tmp/gone.pdf'", "File not found"),
+        (
+            "Failed to save r.pdf: [Errno 28] No space left on device",
+            "Not enough disk space",
+        ),
+        ("Cannot delete all pages from the document.", "Can’t do that"),
+    ],
+)
+def test_error_messages_fit_the_error(raw, title):
+    from pdf_toolkit.gui.toolkit import friendly_error
+
+    assert friendly_error(raw)[0] == title
+
+
+# ── R2-22  small engine guards ───────────────────────────────────────────
+
+
+def test_rotate_refuses_angles_that_are_not_quarter_turns(tmp_path):
+    src = F.plain(tmp_path, 1)
+    with pytest.raises(ValueError, match="90, 180 or 270"):
+        ops.rotate_pages(src, tmp_path / "out.pdf", None, angle=45)
+
+
+def test_delete_counts_only_pages_that_exist(tmp_path):
+    src = F.plain(tmp_path, 3)
+    ops.delete_pages(src, tmp_path / "out.pdf", None, pages=[0, 1, 99])
+    with pikepdf.open(tmp_path / "out.pdf") as pdf:
+        assert len(pdf.pages) == 1
+
+
+def test_split_takes_back_its_files_when_cancelled(tmp_path):
+    from pdf_toolkit.core import page_ops
+    from pdf_toolkit.gui.session import Cancelled
+
+    calls = []
+
+    def reporter(done, total):
+        calls.append(done)
+        if len(calls) == 4:
+            raise Cancelled("stop")
+
+    folder = tmp_path / "parts"
+    with pytest.raises(Cancelled):
+        page_ops.split_pdf(
+            reporter,
+            src_path=F.plain(tmp_path, 20),
+            out_dir=folder,
+            starts=range(2, 21),
+        )
+    assert list(folder.iterdir()) == []
+
+
+def test_split_says_a_superscript_is_not_a_page_number():
+    from pdf_toolkit.core.page_ops import parse_split_points
+
+    with pytest.raises(ValueError, match="is not a page number"):
+        parse_split_points("4, ²", 12)
+    assert parse_split_points("४, ९", 12) == [4, 9]  # Hindi digits still work
+
+
+def test_pdf_to_images_survives_a_page_with_a_broken_box(tmp_path):
+    path = F.plain(tmp_path, 3)
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.pages[2].obj.CropBox = [612, 792, 1000, 1000]  # like a real file
+        pdf.save(path)
+    images = ops.pdf_to_images(None, path, tmp_path / "images", dpi=36)
+    assert len(images) == 3
