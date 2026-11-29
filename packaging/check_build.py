@@ -13,9 +13,9 @@ It answers these questions:
 3. (with --run) Does the app start and stay open, or crash straight away?
 4. (Linux) Which glibc does the build need? A Linux build runs only on
    systems with that glibc or a newer one, and PyInstaller copies some
-   system libraries of the BUILD computer into it. Built on Ubuntu 24.04
-   the app needed glibc 2.38, so it did not start on Ubuntu 22.04, Linux
-   Mint 21 or Debian 12. --max-glibc makes the check fail above a version.
+   system libraries of the BUILD computer into it. The v0.3.0 release,
+   built on GitHub's ubuntu-latest, needed glibc 2.43 and did not start on
+   Ubuntu 24.04 or 22.04. --max-glibc makes the check fail above a version.
 
 It exits with code 0 when everything is fine and 1 when something is
 missing, so the GitHub build workflow can use it too.

@@ -48,10 +48,10 @@ jobs:
           # Linux: built on the OLDEST Ubuntu we support. A Linux build runs
           # only where glibc is as new as on the build machine or newer, and
           # PyInstaller copies system libraries of the build machine into the
-          # app. Built on ubuntu-latest (24.04) it needed glibc 2.38 and did
-          # not start on Ubuntu 22.04, Linux Mint 21 or Debian 12. (PySide6
-          # 6.11 itself needs glibc 2.34.) check_build.py --max-glibc 2.35
-          # below fails the job if a build ever needs more again.
+          # app. ubuntu-latest keeps moving: the v0.3.0 release, built there,
+          # needs glibc 2.43 and does not start on Ubuntu 24.04 or 22.04.
+          # (PySide6 6.11 itself needs glibc 2.34.) check_build.py
+          # --max-glibc 2.35 below fails the job if a build ever needs more.
           - os: ubuntu-22.04
             label: Linux
 

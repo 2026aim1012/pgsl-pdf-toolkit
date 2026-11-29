@@ -1,8 +1,9 @@
 # Stress test, round 2 (before the beta): results and manual checklist
 
 Date: 29 Nov 2026 · Branch: `fix/beta-stress-findings` (from `fix/stress-findings`,
-which is not merged into `main` yet: open the PR against `fix/stress-findings`, or
-against `main` once that one is merged) · Round 1: [STRESS_TEST.md](STRESS_TEST.md)
+which is now in `main`, v0.3.0) · Round 1: [STRESS_TEST.md](STRESS_TEST.md) ·
+Round 3 (0.3.1, what happened to the open points below):
+[STRESS_TEST_ROUND3.md](STRESS_TEST_ROUND3.md)
 
 ## Summary
 

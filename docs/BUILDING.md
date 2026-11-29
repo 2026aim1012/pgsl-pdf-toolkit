@@ -81,9 +81,11 @@ next to it.
 
 A Linux build runs only on systems whose glibc is as new as the build
 computer's, or newer. PyInstaller also copies some system libraries of the
-build computer into the app. Built on Ubuntu 24.04, the app needed glibc
-2.38 and did not start on Ubuntu 22.04, Linux Mint 21 or Debian 12
-(`version 'GLIBC_2.38' not found`). So:
+build computer into the app. The v0.3.0 release, built on GitHub's
+`ubuntu-latest`, needs glibc 2.43: it does not start on Ubuntu 24.04
+(`version 'GLIBC_2.43' not found`) or 22.04. A build made on Ubuntu 24.04
+needs 2.38, so it does not start on Ubuntu 22.04, Linux Mint 21 or Debian 12.
+So:
 
 - The GitHub build (`build.yml`) builds Linux on **Ubuntu 22.04** (glibc
   2.35), the oldest Linux we support (PySide6 6.11 needs glibc 2.34 anyway),
