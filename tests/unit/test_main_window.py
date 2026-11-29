@@ -4,6 +4,7 @@ Unit tests for MainWindow, StatusBarWidget, and GUI integration.
 
 import pikepdf
 
+from pdf_toolkit import __version__
 from pdf_toolkit.gui.main_window import APP_TITLE, MainWindow
 from pdf_toolkit.gui.session import Session
 from pdf_toolkit.gui.widgets.status_bar import StatusBarWidget
@@ -180,7 +181,7 @@ def test_help_menu_dialogs(qapp, monkeypatch):
 
     window.act_about.trigger()
     assert len(shown) == 2
-    assert "0.2.0" in all_text(shown[1])
+    assert f"Version {__version__}" in all_text(shown[1])
 
     window.close()
     session.cleanup()
