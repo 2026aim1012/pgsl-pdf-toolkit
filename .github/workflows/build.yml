@@ -8,7 +8,7 @@
 # When it runs:
 #   - by hand: Actions tab -> "Build apps" -> "Run workflow"
 #   - on a pull request that changes the build files (to test them)
-#   - when a version tag like v0.2.0 is pushed: the three apps are also
+#   - when a version tag like v0.3.1 is pushed: the three apps are also
 #     attached to that GitHub Release
 #
 # The finished installers appear under the run's "Artifacts" (kept 14 days):
@@ -45,7 +45,14 @@ jobs:
             label: Windows
           - os: macos-latest # Apple Silicon (M1 and later)
             label: macOS
-          - os: ubuntu-latest
+          # Linux: built on the OLDEST Ubuntu we support. A Linux build runs
+          # only where glibc is as new as on the build machine or newer, and
+          # PyInstaller copies system libraries of the build machine into the
+          # app. Built on ubuntu-latest (24.04) it needed glibc 2.38 and did
+          # not start on Ubuntu 22.04, Linux Mint 21 or Debian 12. (PySide6
+          # 6.11 itself needs glibc 2.34.) check_build.py --max-glibc 2.35
+          # below fails the job if a build ever needs more again.
+          - os: ubuntu-22.04
             label: Linux
 
     steps:
@@ -64,18 +71,25 @@ jobs:
         run: uv sync --all-extras --dev
 
       # Qt needs a few system libraries on Linux, even without a screen.
+      # The xcb ones are for X11 windows; installed here, PyInstaller puts
+      # their Ubuntu 22.04 versions into the app, so systems that lack them
+      # (libxcb-cursor0 is missing on many) still open the window.
       - name: Install Qt system libraries (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
 
       - name: Build the app
         run: uv run pyinstaller pdf-toolkit.spec --noconfirm
 
       # Checks the files are in, prints the size, and starts the app once.
+      # On Linux it also fails if the app needs a newer glibc than 2.35
+      # (Ubuntu 22.04), so it keeps running on 22.04, Mint 21 and Debian 12.
       - name: Check the build
-        run: uv run python packaging/check_build.py --run
+        run: uv run python packaging/check_build.py --run ${{ runner.os == 'Linux' && '--max-glibc 2.35' || '' }}
 
       # ── Turn the app into something people can install ──────────────
 
