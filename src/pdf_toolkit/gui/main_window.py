@@ -530,6 +530,7 @@ class MainWindow(QMainWindow):
                 [
                     ("Ctrl + Z", "Undo the last change"),
                     ("Escape", "Cancel the running task"),
+                    ("Shift + Left / Right", "Select several pages (thumbnails)"),
                     ("Ctrl + Shift + Left / Right", "Move the selected pages"),
                 ],
             ),
@@ -539,7 +540,10 @@ class MainWindow(QMainWindow):
                     ("Left / Right", "Previous / next page"),
                     ("Page Up / Page Down", "Previous / next page"),
                     ("Tab / Shift + Tab", "Next / previous control"),
-                    ("Space", "Select, or press the focused button"),
+                    (
+                        "Space",
+                        "Tick a file in the Explorer, or press the focused button",
+                    ),
                     ("Enter", "Open the selected file in the Explorer"),
                 ],
             ),
@@ -568,8 +572,9 @@ class MainWindow(QMainWindow):
             "<li>Merge, split, reorder, rotate, insert and delete pages</li>"
             "<li>Images \u2194 PDF</li>"
             "<li>Compression that never makes a file bigger</li>"
-            "<li>Watermarks and page numbers in English and Hindi</li>"
-            "<li>Text export and OCR, fully offline</li>"
+            "<li>Watermarks in English, Hindi and Punjabi; page numbers in "
+            "Latin or Devanagari numerals</li>"
+            "<li>Text export, and OCR for English scans, fully offline</li>"
             "<li>Undo for every change; your original stays safe</li>"
             "</ul>"
             "<p>Made for the IIT Ropar Store &amp; Purchase and Student "
