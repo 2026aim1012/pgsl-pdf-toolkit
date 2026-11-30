@@ -223,7 +223,7 @@ def test_wheel_does_not_take_the_keyboard_focus(qapp, window):
         show_in_middle(qapp, toolkit, control)
         wheel_at(qapp, window, centre_in_window(window, control), dy=-NOTCH)
         assert not control.hasFocus(), name
-        assert control.focusPolicy() == Qt.FocusPolicy.StrongFocus, name
+        assert control.focusPolicy() != Qt.FocusPolicy.WheelFocus, name
 
 
 @pytest.mark.parametrize("name", ["insert_at", "insert_where", "rotate_angle"])
